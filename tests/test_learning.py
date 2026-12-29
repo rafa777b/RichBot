@@ -10,7 +10,7 @@ from richbot.db import Database
 from richbot.market import store
 from richbot.memory import cases, features
 from richbot.memory import model as mdl
-from richbot.util import INTERVAL_MS, now_ms
+from richbot.util import INTERVAL_MS, digest, now_ms
 
 from .conftest import PW
 
@@ -179,7 +179,7 @@ def test_promote_drift_and_rollback(loaded):
     p = json.loads(loaded.db.scalar("SELECT params_json FROM models"))
     p["drift_edges"] = [[-9e9, -8e9] for _ in p["drift_edges"]]
     p["drift_fractions"] = [[.98, .01, .01] for _ in p["drift_edges"]]
-    loaded.db.run("UPDATE models SET params_json=?", (json.dumps(p),))
+    loaded.db.run("UPDATE models SET params_json=?, params_hash=?", (json.dumps(p), digest(p)))
     cases.create_case(loaded.db, s, "binance_spot:ETHUSDT", "a")
     b = json.loads(loaded.db.scalar("SELECT body_json FROM cases WHERE instrument_id='binance_spot:ETHUSDT'"))
     assert any("drift" in x for x in b["prediction"]["abstain_reasons"])
@@ -216,9 +216,9 @@ def test_migrations_reverse_and_backup_restores(loaded, monkeypatch, capsys):
         root.handlers[:] = old
     assert "íntegro" in capsys.readouterr().out
     db = Database(":memory:")
-    assert db.migrate() == 2 and db.migrate(1) == 1 and db.migrate(0) == 0
+    assert db.migrate() == 3 and db.migrate(1) == 1 and db.migrate(0) == 0
     left = {r["name"] for r in db.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
-    assert left == {"schema_version"} and db.migrate() == 2
+    assert left == {"schema_version"} and db.migrate() == 3
 
 
 def test_overview_states_persistence_limit(env):

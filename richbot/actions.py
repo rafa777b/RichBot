@@ -102,6 +102,10 @@ class ModelRef(Payload):
     version: str = Field(max_length=80)
 
 
+class ResetMfa(Payload):
+    username: str = Field(pattern=r"^[A-Za-z0-9._-]{3,32}$")
+
+
 class UpsertUser(Payload):
     username: str = Field(pattern=r"^[A-Za-z0-9._-]{3,32}$")
     role: Literal["viewer", "operator", "admin", "owner"]
@@ -122,6 +126,7 @@ class Action:
     simulation: bool = False
     always: bool = False  # permanece disponível em qualquer nível de operação
     slow: bool = False
+    paused_ok: bool = False  # contenção e retomada seguem disponíveis durante a pausa
 
 
 # --- implementações ---
@@ -273,6 +278,19 @@ def _user_exec(c: Ctx, p: UpsertUser, a: Actor, why: str) -> dict[str, Any]:
     return {"user_id": uid}
 
 
+def _mfa_state(c: Ctx, p: ResetMfa) -> dict[str, Any]:
+    u = c.db.one("SELECT role, mfa_secret IS NOT NULL m FROM users WHERE username=? AND active=1", (p.username,))
+    if not u:
+        raise AppError("Usuário não encontrado.", 404)
+    return {"username": p.username, "role": u["role"], "mfa": bool(u["m"])}
+
+
+def _mfa_exec(c: Ctx, p: ResetMfa, a: Actor, why: str) -> dict[str, Any]:
+    c.db.run("UPDATE users SET mfa_secret=NULL, mfa_pending=NULL WHERE username=?", (p.username,))
+    c.db.run("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE username=?)", (p.username,))
+    return {"username": p.username}
+
+
 def _nothing(c: Ctx, p: Any) -> dict[str, Any]:
     return {}
 
@@ -299,18 +317,20 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            Empty, _nothing, _nothing, _train, simulation=True, slow=True),
     Action("resume", "Retomar monitoramento", "Coleta, casos e simulações voltam a rodar.", "admin", Empty,
            lambda c, p: {"paused": c.settings.get("paused")}, lambda c, p: {"paused": False},
-           _setting_exec("paused", lambda p: False), always=True),
+           _setting_exec("paused", lambda p: False), always=True, paused_ok=True),
     Action("set_operating_level", "Alterar nível de operação", "Define o maior risco permitido no sistema.", "admin", Level,
            lambda c, p: {"operating_level": c.settings.get("operating_level")}, lambda c, p: {"operating_level": p.level},
-           _setting_exec("operating_level", lambda p: p.level), always=True),
+           _setting_exec("operating_level", lambda p: p.level), always=True, paused_ok=True),
     Action("set_risk_matrix", "Alterar matriz de risco", "Muda a aprovação exigida para uma ação.", "admin", Matrix,
            lambda c, p: {p.action: c.settings.get("risk_matrix").get(p.action)}, _matrix_after, _matrix_exec),
     Action("promote_model", "Promover modelo", "O modelo passa a gerar as próximas previsões.", "admin", ModelRef,
            _active_version, _promote_after, _promote),
     Action("rollback_model", "Reverter para a taxa-base", "O modelo ativo é aposentado imediatamente.", "admin", Empty,
-           _active_version, lambda c, p: {"active_model": mdl.BASELINE}, _rollback),
+           _active_version, lambda c, p: {"active_model": mdl.BASELINE}, _rollback, paused_ok=True),
     Action("upsert_user", "Criar ou alterar usuário", "Muda quem acessa o sistema e com qual papel.", "admin", UpsertUser,
-           _user_state, _user_after, _user_exec),
+           _user_state, _user_after, _user_exec, always=True, paused_ok=True),
+    Action("reset_mfa", "Remover a verificação em duas etapas", "A pessoa perde as sessões e terá de configurar um novo aplicativo.",
+           "admin", ResetMfa, _mfa_state, lambda c, p: {"username": p.username, "mfa": False}, _mfa_exec, always=True, paused_ok=True),
 )}
 assert set(ACTIONS) == set(RISK_DEFAULT)  # noqa: S101  # nosec B101
 
@@ -334,6 +354,8 @@ def authorise(c: Ctx, actor: Actor, act: Action, p: Any) -> None:
         target = _user_state(c, p).get("role", "viewer")
         if ROLES[p.role] >= ROLES["admin"] or ROLES[target] >= ROLES["admin"]:
             raise Forbidden("Só o owner altera administradores e owners.")
+    if isinstance(p, ResetMfa) and actor.role != "owner" and ROLES[_mfa_state(c, p)["role"]] >= ROLES["admin"]:
+        raise Forbidden("Só o owner remove a verificação de administradores.")
 
 
 def risk_of(c: Ctx, act: Action) -> int:
@@ -346,8 +368,8 @@ def risk_of(c: Ctx, act: Action) -> int:
 
 
 def check_open(c: Ctx, act: Action, risk: int) -> None:
-    if act.simulation and c.settings.get("paused"):
-        raise AppError("O sistema está pausado. Retome antes de rodar simulações ou treinos.", 409)
+    if c.settings.get("paused") and not act.paused_ok:
+        raise AppError("O sistema está pausado. Só retomada, usuários, nível e reversão de modelo estão disponíveis.", 409)
     level = c.settings.get("operating_level")
     if risk > level and not act.always:
         raise AppError(f"O nível de operação atual é {level}; esta ação tem risco {risk}.", 409)

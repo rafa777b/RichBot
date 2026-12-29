@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from http.cookies import SimpleCookie
 from typing import Any
 
@@ -17,6 +18,7 @@ from richbot.web.app import App
 
 PW = "senha-de-teste-123"
 SETUP = "token-de-teste-para-setup-000000"
+KEY = "A" * 43 + "="
 HOOK = "segredo-de-webhook-de-teste-00000000"
 
 
@@ -153,12 +155,20 @@ class Client:
 class Env:
     def __init__(self, tmp: Any) -> None:
         self.cfg = Config(database_path=str(tmp / "t.db"), bootstrap_token=SETUP, telegram_bot_token="123456789:" + "A" * 35,
-                          telegram_webhook_secret=HOOK, allowed_telegram_user_ids=frozenset({1001, 1002, 1003}))
+                          telegram_webhook_secret=HOOK, allowed_telegram_user_ids=frozenset({1001, 1002, 1003}), data_encryption_key=KEY)
         self.source = FakeTransport()
         self.sent: list[tuple[int, str]] = []
         self.app = App(self.cfg, self.source, lambda i, t: self.sent.append((i, t)) is None, background=False)
         self.db, self.ctx = self.app.db, self.app.ctx
         self.update = 0
+
+    def raw(self, *sql: str) -> None:
+        """Conexão sem as travas de runtime, para simular adulteração por fora."""
+        db = sqlite3.connect(self.cfg.database_path)
+        for q in sql:
+            db.execute(q)
+        db.commit()
+        db.close()
 
     def client(self, name: str | None = None) -> Client:
         c = Client(self.app)
@@ -174,7 +184,8 @@ class Env:
     def tg(self, uid: int, text: str, **msg: Any) -> str | None:
         self.update += 1
         n = len(self.sent)
-        m = {"from": {"id": uid, "is_bot": False}, "chat": {"id": uid, "type": "private"}, "text": text, **msg}
+        m = {"from": {"id": uid, "is_bot": False}, "chat": {"id": uid, "type": "private"}, "text": text,
+             "date": now_ms() // 1000, **msg}
         s, _ = Client(self.app).post("/telegram/webhook", {"update_id": self.update, "message": m},
                                      headers={"x-telegram-bot-api-secret-token": HOOK})
         assert s == 200

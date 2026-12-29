@@ -3,16 +3,17 @@ import { h, when, day, num, pct, ago, show, kind, table, toast, candleChart, equ
 const main = document.getElementById("main"), top = document.getElementById("top"), dlg = document.getElementById("dialog");
 const RANK = { viewer: 0, operator: 1, admin: 2, owner: 3 };
 const STATUS = { pending: "pendente", executing: "executando", executed: "executado", failed: "falhou", rejected: "rejeitado", expired: "expirado", invalidated: "cancelado: o estado mudou", matured: "com resultado", invalid: "inválido", candidate: "candidato", active: "ativo", retired: "aposentado" };
+let polling = false;
 let me = null, view = "agora", picked = null, interval = "4h", seq = 0;
 const can = (r) => me && RANK[me.role] >= RANK[r];
 
 async function api(path, body) {
-  const opt = body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json", "x-csrf-token": me?.csrf || "" }, body: JSON.stringify(body) };
+  const opt = body === undefined ? (polling ? { headers: { "x-poll": "1" } } : {}) : { method: "POST", headers: { "content-type": "application/json", "x-csrf-token": me?.csrf || "" }, body: JSON.stringify(body) };
   let r;
   try { r = await fetch(path, { credentials: "same-origin", ...opt }); } catch { throw new Error("Sem conexão com o servidor. Verifique a internet e tente de novo."); }
   const j = await r.json().catch(() => ({}));
-  if (r.status === 401 && me) { me = null; start(); }
-  if (!r.ok) throw new Error(j.error || `O servidor respondeu ${r.status}.`);
+  if (r.status === 401 && me && body === undefined) { me = null; start(); }
+  if (!r.ok) throw Object.assign(new Error(j.error || `O servidor respondeu ${r.status}.`), { mfa: j.mfa });
   return j;
 }
 const guard = (fn) => async (ev) => {
@@ -24,6 +25,8 @@ const guard = (fn) => async (ev) => {
 const field = (label, name, p = {}) => h("label", {}, label, h(p.rows ? "textarea" : "input", { name, required: p.optional ? null : true, ...p, optional: null }));
 const select = (label, name, opts, value) => h("label", {}, label, h("select", { name, value }, opts.map((o) => { const [v, t] = Array.isArray(o) ? o : [o, o]; return h("option", { value: v, selected: v === value }, t); })));
 const data = (f) => Object.fromEntries([...new FormData(f)].map(([k, v]) => [k, typeof v === "string" ? v.trim() : v]));
+const codeField = () => field("Código do aplicativo autenticador", "code", { inputmode: "numeric", autocomplete: "one-time-code", maxlength: 6 });
+const passField = (label, name, mode) => field(label, name, { type: "password", autocomplete: mode, maxlength: 256 });
 function open(title, ...kids) {
   dlg.replaceChildren(h("h2", { id: "dialog-title" }, title), ...kids.flat().filter(Boolean));
   if (!dlg.open) dlg.showModal();
@@ -48,13 +51,13 @@ async function approvalDialog(id) {
     h("p", {}, `Risco ${a.risk}. Pedido por ${a.requester}: ${a.reason}`), h("div", { class: "diff" }, side("Antes", a.before), side("Depois", a.after)),
     h("p", {}, a.impact), h("p", { class: "src" }, `Expira em ${when(a.expires_at)}. Votos: ${a.votes.length} de ${a.required_votes}. Isto não autoriza nenhuma transação financeira.`),
     h("form", { onsubmit: guard(async (e) => {
-      const pass = new FormData(e.target).get("password");
+      const f = new FormData(e.target), pass = f.get("password"), code = f.get("code");
       let r;
-      try { r = await api(`/api/approvals/${id}/approve`, { nonce, ...(pass ? { password: pass } : {}) }); } catch (err) { dlg.close(); throw err; }
+      try { r = await api(`/api/approvals/${id}/approve`, { nonce, ...(pass ? { password: pass } : {}), ...(code ? { code } : {}) }); } catch (err) { dlg.close(); throw err; }
       dlg.close();
       toast({ executed: "Aprovado e executado.", waiting: "Voto registrado. Falta a aprovação de outra pessoa.", invalidated: "O estado mudou desde o pedido, que foi cancelado. Faça um novo." }[r.status]);
       await render();
-    }) }, a.risk === 4 && field("Sua senha, para confirmar", "password", { type: "password", autocomplete: "current-password" }),
+    }) }, a.risk === 4 && [field("Sua senha, para confirmar", "password", { type: "password", autocomplete: "current-password" }), me.mfa && codeField()],
       h("div", { class: "row" }, h("button", { class: "main" }, "Aprovar"), h("button", { type: "button", onclick: guard(async () => { await api(`/api/approvals/${id}/reject`, {}); dlg.close(); toast("Pedido rejeitado."); await render(); }) }, "Rejeitar"), cancel("Decidir depois"))));
 }
 
@@ -69,6 +72,8 @@ V.agora = async () => {
     `${o.watch.length} ${o.watch.length === 1 ? "instrumento monitorado" : "instrumentos monitorados"}; ${stale ? `${stale} com dados atrasados` : `última vela fechada há ${ago(fresh)}`}. ${o.pending_approvals ? `${o.pending_approvals} ${o.pending_approvals === 1 ? "pedido espera" : "pedidos esperam"} resposta.` : "Nada espera aprovação."}`;
   return [h("h1", { class: "now" }, line),
     !o.persistent_storage && h("div", { class: "note" }, h("p", {}, "Sem armazenamento durável configurado. A memória de casos e modelos se perde no próximo deploy: não conte com aprendizado entre sessões.")),
+    me.mfa_needed && h("div", { class: "note crit" }, h("p", {}, "Sua conta de administração só pode alterar algo depois de ativar a verificação em duas etapas. "), h("button", { onclick: mfaDialog }, "Ativar agora")),
+    o.telegram_problem && h("div", { class: "note" }, h("p", {}, `Bot do Telegram desabilitado por configuração incompleta: ${o.telegram_problem}.`)),
     o.alerts.map((a) => h("div", { class: "note" + (a.severity === "critical" ? " crit" : "") }, h("p", {}, `${{ critical: "Crítico", warning: "Atenção", info: "Aviso" }[a.severity]}: ${a.message}`), h("p", { class: "src" }, `Desde ${when(a.first_at)}, ${a.count} ${a.count === 1 ? "ocorrência" : "ocorrências"}`))),
     h("section", {}, h("h2", {}, "Instrumentos e frescor dos dados"), h("p", { class: "src" }, `Horários em ${o.timezone}`), table(["Instrumento", "Moeda", "Intervalo", "Situação", "Última vela fechada", "Idade", "#Velas", "#Lacunas", "Fonte"],
       o.watch.flatMap((w) => w.quality.map((x, i) => [i ? "" : w.instrument ? `${w.instrument.provider_symbol}, ${w.instrument.venue}` : w.id, i ? "" : w.instrument?.currency || "", x.interval, h("span", { class: cls(x.status) }, x.status), when(x.last_close), ago(x.age_ms), num(x.bars), num(x.gaps), x.source || "não disponível"])))),
@@ -76,7 +81,7 @@ V.agora = async () => {
       h("section", {}, h("h2", {}, "Fontes"), table(["Fonte", "Situação", "Última resposta", "Último erro"], o.connectors.map((c) => [c.name, h("span", { class: cls(c.status) }, c.status), when(c.last_ok), c.last_error && c.status !== "conectado" ? c.last_error : "nenhum"]))),
       h("section", {}, h("h2", {}, "Modelo e memória"), h("dl", {}, h("dt", {}, "Modelo em uso"), h("dd", {}, o.model.version), h("dt", {}, "Casos registrados"), h("dd", {}, num(o.memory.cases)), h("dt", {}, "Aguardando resultado"), h("dd", {}, num(o.memory.pending)), h("dt", {}, "Com resultado"), h("dd", {}, num(o.memory.matured)))),
       h("section", {}, h("h2", {}, `Nível de operação ${o.operating_level}`), h("p", {}, "Ações até este risco são aceitas. Risco 3 e 4 sempre pedem aprovação."), h("ul", {}, ["1: leitura, painéis e alertas", "2: simulações hipotéticas", "3: parâmetros, fontes e treino", "4: modelo, usuários e retomada"].filter((_, i) => i < o.operating_level).map((t) => h("li", {}, t))), h("p", { class: "src" }, "Nenhum nível permite enviar ordens. O sistema não tem essa função.")),
-      h("section", {}, h("h2", {}, "Aplicação"), h("dl", {}, h("dt", {}, "Versão"), h("dd", {}, `${o.version}, commit ${o.commit}`), h("dt", {}, "Ambiente"), h("dd", {}, o.environment), h("dt", {}, "Último ciclo"), h("dd", {}, when(o.last_cycle)), h("dt", {}, "Coleta"), h("dd", {}, o.ingest_enabled ? "ligada" : "desligada no servidor"), h("dt", {}, "Telegram"), h("dd", {}, o.telegram_enabled ? "configurado" : "não configurado"))))];
+      h("section", {}, h("h2", {}, "Aplicação"), h("dl", {}, h("dt", {}, "Versão"), h("dd", {}, `${o.version}, commit ${o.commit}`), h("dt", {}, "Ambiente"), h("dd", {}, o.environment), h("dt", {}, "Último ciclo"), h("dd", {}, when(o.last_cycle)), h("dt", {}, "Coleta"), h("dd", {}, o.ingest_enabled ? "ligada" : "desligada no servidor"), h("dt", {}, "Telegram"), h("dd", {}, o.telegram_enabled ? "configurado" : "desabilitado"))))];
 };
 const pickers = (ids, ivs) => h("div", { class: "row" }, h("label", {}, "Instrumento", h("select", { onchange: guard(async (e) => { picked = e.target.value; await render(); }) }, ids.map((i) => h("option", { value: i, selected: i === picked }, i)))), h("label", {}, "Intervalo", h("select", { onchange: guard(async (e) => { interval = e.target.value; await render(); }) }, ivs.map((i) => h("option", { value: i, selected: i === interval }, i)))));
 V.mercado = async () => {
@@ -140,14 +145,17 @@ V.contexto = async () => {
 V.ajustes = async () => {
   const st = await api("/api/settings"), admin = can("admin"), [us, au] = admin ? await Promise.all([api("/api/users"), api("/api/audit")]) : [[], null];
   const go = (action, build) => guard(async (e) => { const d = data(e.target); await request(action, build(d), d.reason); }), why = () => field("Motivo", "reason", { minlength: 3, maxlength: 300 });
+  const revoke = (path) => guard(async () => { const r = await api(path, {}); toast(`${r.revoked} ${r.revoked === 1 ? "sessão encerrada" : "sessões encerradas"}.`); });
   return [h("h1", { class: "now" }, "Ajustes"),
+    h("section", {}, h("h2", {}, "Minha conta"), h("p", {}, me.mfa ? "Verificação em duas etapas ativa." : "Verificação em duas etapas desligada."), h("div", { class: "row" }, h("button", { onclick: mfaDialog }, me.mfa ? "Trocar aplicativo autenticador" : "Ativar verificação em duas etapas"),
+      h("button", { onclick: () => open("Trocar senha", h("form", { onsubmit: guard(async (e) => { const f = new FormData(e.target); await api("/api/password", { current: f.get("current"), new: f.get("new"), ...(f.get("code") ? { code: f.get("code") } : {}) }); dlg.close(); toast("Senha trocada. As outras sessões foram encerradas."); }) }, passField("Senha atual", "current", "current-password"), me.mfa && codeField(), passField("Nova senha, 12 caracteres ou mais", "new", "new-password"), h("div", { class: "row" }, h("button", { class: "main" }, "Trocar senha"), cancel()))) }, "Trocar senha"), h("button", { onclick: revoke("/api/sessions/revoke") }, "Encerrar outras sessões"))),
     can("operator") && h("div", { class: "cols" },
       h("section", {}, h("h2", {}, "Lista monitorada"), h("form", { onsubmit: go("set_watchlist", (d) => ({ instruments: d.instruments.split(/[\s,]+/).filter(Boolean), intervals: d.intervals.split(/[\s,]+/).filter(Boolean) })) }, field("Instrumentos, um por linha", "instruments", { rows: 4, value: st.watchlist.join("\n") }), h("p", { class: "src" }, "Formato: binance_spot:BTCUSDT, binance_usdm:BTCUSDT ou csv:CÓDIGO"), field("Intervalos", "intervals", { value: st.intervals.join(", ") }), why(), h("div", {}, h("button", { class: "main" }, "Alterar lista")))),
       h("section", {}, h("h2", {}, "Parâmetros"), h("form", { onsubmit: go("set_param", (d) => ({ name: d.name, value: Number(d.value) })) }, select("Parâmetro", "name", st.params.map((p) => [p.name, `${p.description}: ${num(p.value)}`])), field("Novo valor", "value", { type: "number", step: "any" }), why(), h("div", {}, h("button", { class: "main" }, "Alterar parâmetro")))),
       h("section", {}, h("h2", {}, "Importar série CSV"), h("p", {}, "Para ações, índices ou qualquer ativo sem conector. Colunas: open_time, open, high, low, close, volume."), h("form", { onsubmit: guard(async (e) => { const fd = new FormData(e.target), file = fd.get("file"); if (file.size > 850000) throw new Error("O arquivo passa de 850 KB. Divida em partes."); const d = data(e.target); delete d.file; const reason = d.reason; delete d.reason; await request("import_series", { ...d, symbol: d.symbol.toUpperCase(), currency: d.currency.toUpperCase(), csv: await file.text() }, reason); }) }, h("div", { class: "grid2" }, field("Código", "symbol"), field("Bolsa ou venue", "venue"), field("Classe de ativo", "asset_class"), field("Moeda", "currency", { placeholder: "BRL" }), select("Intervalo", "interval", ["1d", "1w", "4h", "1h", "15m"]), select("Preços", "adjustment", ["bruto", "ajustado"]), field("Fonte dos dados", "source"), field("Arquivo", "file", { type: "file", accept: ".csv,text/csv" })), why(), h("div", {}, h("button", { class: "main" }, "Importar série"))))),
     h("section", {}, h("h2", {}, "Matriz de risco"), h("p", {}, `Nível de operação atual: ${st.operating_level}.`), table(["Ação", "#Risco", "Papel mínimo"], st.actions.map((a) => [a.title, num(a.risk), a.role])),
       admin && h("div", { class: "cols" }, h("form", { onsubmit: go("set_operating_level", (d) => ({ level: Number(d.level) })) }, h("h3", {}, "Alterar nível de operação"), select("Nível", "level", ["1", "2", "3", "4"], String(st.operating_level)), why(), h("div", {}, h("button", {}, "Alterar nível"))), h("form", { onsubmit: go("set_risk_matrix", (d) => ({ action: d.action, risk: Number(d.risk) })) }, h("h3", {}, "Aumentar o risco de uma ação"), select("Ação", "action", st.actions.map((a) => [a.name, a.title])), select("Risco", "risk", ["3", "4"]), why(), h("div", {}, h("button", {}, "Alterar risco"))))),
-    admin && h("section", {}, h("h2", {}, "Usuários"), table(["Usuário", "Papel", "ID do Telegram", "Situação", ""], us.map((u) => [u.username, u.role, u.telegram_id || "sem vínculo", u.active ? (u.has_password ? "ativo" : "sem senha") : "desativado", u.active && (me.role === "owner" || RANK[u.role] < RANK[me.role]) ? h("button", { onclick: guard(async () => { const r = await api(`/api/users/${u.id}/invite`, {}); open("Convite para " + u.username, h("p", {}, "Entregue este link só a essa pessoa. Vale 24 horas e um único uso; ela define a própria senha."), h("input", { readonly: true, value: `${location.origin}/#convite=${r.token}`, onfocus: (e) => e.target.select(), "aria-label": "Link do convite" }), h("div", { class: "row" }, cancel("Fechar"))); }) }, "Gerar convite") : ""])),
+    admin && h("section", {}, h("h2", {}, "Usuários"), table(["Usuário", "Papel", "ID do Telegram", "Duas etapas", "Situação", ""], us.map((u) => [u.username, u.role, u.telegram_id || "sem vínculo", u.mfa ? "ativa" : "desligada", u.active ? (u.has_password ? "ativo" : "sem senha") : "desativado", u.active && (me.role === "owner" || RANK[u.role] < RANK[me.role]) ? h("span", {}, h("button", { onclick: guard(async () => { const r = await api(`/api/users/${u.id}/invite`, {}); open("Convite para " + u.username, h("p", {}, "Entregue este link só a essa pessoa. Vale 24 horas e um único uso; ela define a própria senha."), h("input", { readonly: true, value: `${location.origin}/#convite=${r.token}`, onfocus: (e) => e.target.select(), "aria-label": "Link do convite" }), h("div", { class: "row" }, cancel("Fechar"))); }) }, "Gerar convite"), " ", h("button", { onclick: revoke(`/api/users/${u.id}/revoke`) }, "Encerrar sessões"), " ", u.mfa ? h("button", { onclick: () => ask("Remover a verificação em duas etapas de " + u.username, "reset_mfa", () => ({ username: u.username })) }, "Remover duas etapas") : "") : ""])),
       h("form", { onsubmit: go("upsert_user", (d) => ({ username: d.username, role: d.role, telegram_id: d.telegram_id ? Number(d.telegram_id) : null, active: d.active === "sim" })) }, h("h3", {}, "Criar ou alterar usuário"), h("div", { class: "grid2" }, field("Usuário", "username", { pattern: "[A-Za-z0-9._\\-]{3,32}", autocomplete: "off" }), select("Papel", "role", ["viewer", "operator", "admin", "owner"]), field("ID do Telegram, se houver", "telegram_id", { type: "number", optional: true }), select("Ativo", "active", ["sim", "não"])), why(), h("div", {}, h("button", { class: "main" }, "Salvar usuário")))),
     h("section", {}, h("h2", {}, "Histórico de configurações"), st.history.length ? table(["Quando", "Quem", "O quê", "Antes", "Depois", "Motivo"], st.history.map((x) => [when(x.at), x.actor, x.key, ...changed(x), x.reason])) : h("p", {}, "Nada foi alterado desde a instalação.")),
     au && h("section", {}, h("h2", {}, "Auditoria"), h("p", { class: au.chain_ok ? "good" : "bad" }, au.chain_ok ? "Cadeia íntegra: nenhum registro foi alterado." : "A cadeia não confere. Investigue antes de continuar."), table(["Quando", "Quem", "Canal", "Evento", "Detalhe"], au.events.slice(0, 50).map((x) => [when(x.at), x.actor, x.channel, x.event, show(x.detail)])))];
@@ -158,6 +166,13 @@ function changed(x) {
   if (typeof a !== "object" || Array.isArray(a)) return [show(a), show(b)];
   const keys = Object.keys(b).filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])), pick = (o) => show(Object.fromEntries(keys.map((k) => [k, o[k]])));
   return [pick(a), pick(b)];
+}
+function mfaDialog() {
+  open("Verificação em duas etapas", h("p", {}, "Você vai precisar de um aplicativo autenticador no celular."), h("form", { onsubmit: guard(async (e) => {
+    const f = new FormData(e.target), r = await api("/api/mfa/start", { password: f.get("password"), ...(f.get("code") ? { code: f.get("code") } : {}) });
+    open("Cadastre a chave no aplicativo", h("p", {}, "No aplicativo, escolha inserir chave manualmente. Conta: RichBot. Tipo: baseada em tempo."), h("p", { class: "big" }, r.secret.match(/.{4}/g).join(" ")), h("p", {}, h("a", { href: r.uri }, "Abrir direto no aplicativo, se estiver no celular")), h("p", { class: "src" }, "Guarde a chave em lugar seguro. Ela não será mostrada de novo."),
+      h("form", { onsubmit: guard(async (e2) => { await api("/api/mfa/confirm", { code: new FormData(e2.target).get("code") }); dlg.close(); toast("Verificação em duas etapas ativada."); await start(); }) }, codeField(), h("div", { class: "row" }, h("button", { class: "main" }, "Ativar"), cancel())));
+  }) }, passField("Sua senha", "password", "current-password"), me.mfa && codeField(), h("div", { class: "row" }, h("button", { class: "main" }, "Continuar"), cancel())));
 }
 const TABS = [["agora", "Agora"], ["mercado", "Mercado"], ["simulacoes", "Simulações"], ["memoria", "Memória"], ["aprovacoes", "Aprovações"], ["contexto", "Contexto e FIIs"], ["ajustes", "Ajustes"]];
 async function header() {
@@ -181,8 +196,8 @@ async function start() {
   if (inv) return gate("Defina sua senha", "Use ao menos 12 caracteres.", async (e) => { await api("/api/accept-invite", { token: inv[1], password: raw(e, "password") }); history.replaceState(null, "", "/"); toast("Senha definida. Entre com seu usuário."); await start(); }, "Definir senha", field("Nova senha", "password", { type: "password", minlength: 12, autocomplete: "new-password" }));
   try { me = await api("/api/me"); return await render(); } catch { me = null; }
   const s = await api("/api/state");
-  if (s.needs_setup) return gate("Configuração inicial", "Crie o primeiro owner com o token definido no painel do servidor.", async (e) => { const d = data(e.target); me = await api("/api/setup", { token: d.token, username: d.username, password: raw(e, "password"), telegram_id: d.telegram_id ? Number(d.telegram_id) : null }); await render(); }, "Criar owner", field("Token de configuração", "token", { type: "password", autocomplete: "off" }), field("Usuário", "username", { autocomplete: "username" }), field("Senha, 12 caracteres ou mais", "password", { type: "password", minlength: 12, autocomplete: "new-password" }), field("Seu ID do Telegram, se for usar o bot", "telegram_id", { type: "number", optional: true }));
-  gate("Entrar no RichBot", "Monitoramento e análise de mercado, somente leitura.", async (e) => { me = await api("/api/login", { username: data(e.target).username, password: raw(e, "password") }); await render(); }, "Entrar", field("Usuário", "username", { autocomplete: "username" }), field("Senha", "password", { type: "password", autocomplete: "current-password" }));
+  if (s.needs_setup) return gate("Configuração inicial", "Crie o primeiro owner com o token definido no painel do servidor.", async (e) => { const d = data(e.target); me = await api("/api/setup", { token: d.token, username: d.username, password: raw(e, "password"), telegram_id: d.telegram_id ? Number(d.telegram_id) : null }); await start(); }, "Criar owner", field("Token de configuração", "token", { type: "password", autocomplete: "off" }), field("Usuário", "username", { autocomplete: "username" }), field("Senha, 12 caracteres ou mais", "password", { type: "password", minlength: 12, autocomplete: "new-password" }), field("Seu ID do Telegram, se for usar o bot", "telegram_id", { type: "number", optional: true }));
+  gate("Entrar no RichBot", "Monitoramento e análise de mercado, somente leitura.", async (e) => { const code = raw(e, "code"); try { await api("/api/login", { username: data(e.target).username, password: raw(e, "password"), ...(code ? { code } : {}) }); } catch (err) { if (err.mfa && !e.target.elements.code) e.target.insertBefore(codeField(), e.target.lastChild).querySelector("input").focus(); throw err; } await start(); }, "Entrar", field("Usuário", "username", { autocomplete: "username" }), field("Senha", "password", { type: "password", autocomplete: "current-password" }));
 }
-setInterval(() => { if (me && !dlg.open && !document.hidden && (view === "agora" || view === "aprovacoes")) render().catch((e) => toast(e.message)); }, 30000);
+setInterval(() => { if (me && !dlg.open && !document.hidden && (view === "agora" || view === "aprovacoes")) { polling = true; render().catch((e) => toast(e.message)).finally(() => { polling = false; }); } }, 30000);
 start().catch((e) => { main.replaceChildren(h("section", {}, h("h2", {}, "O painel não abriu"), h("p", {}, e.message))); });

@@ -33,7 +33,7 @@ PARAMS: dict[str, tuple[float, float, float, str]] = {
 RISK_DEFAULT: dict[str, int] = {
     "run_backtest": 2, "run_scenario": 2, "set_param": 3, "set_watchlist": 3, "import_series": 3, "train_model": 3,
     "resume": 4, "set_operating_level": 4, "set_risk_matrix": 4, "promote_model": 4, "rollback_model": 4,
-    "upsert_user": 4,
+    "upsert_user": 4, "reset_mfa": 4,
 }
 RISK_FLOOR = dict(RISK_DEFAULT)
 

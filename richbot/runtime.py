@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -19,8 +20,16 @@ from .market.ingest import Ingestor
 from .market.transport import Transport
 from .memory import cases
 from .memory import model as mdl
-from .util import iso_utc, now_ms
+from .util import digest, iso_utc, now_ms
 
+# Evento de auditoria: (ocorrências em 15 min que disparam alerta, texto)
+WATCH = {
+    "auth.failed": (10, "falhas de login"),
+    "telegram.denied": (5, "contatos não autorizados no Telegram"),
+    "telegram.bad_secret": (3, "chamadas ao webhook com segredo errado"),
+    "approval.bad_nonce": (5, "códigos de aprovação inválidos"),
+    "authz.denied": (10, "ações sem permissão"),
+}
 log = logging.getLogger("richbot.runtime")
 
 
@@ -36,6 +45,7 @@ class Runtime:
         """Um passo falho não impede os outros, e vira alerta."""
         now, c = now_ms(), self.c
         self._step("aprovações", lambda: expire(c))
+        self._step("vigilância", self.watch)
         if now >= self._next["daily"]:
             self._next["daily"] = now + 86_400_000
             self._step("rotina diária", self.daily)
@@ -62,6 +72,15 @@ class Runtime:
         else:
             resolve_alert(self.c.db, f"step:{name}")
 
+    def watch(self) -> None:
+        db = self.c.db
+        for event, (limit, what) in WATCH.items():
+            n = db.scalar("SELECT COUNT(*) FROM audit WHERE event=? AND at>?", (event, now_ms() - 900_000))
+            if n >= limit:
+                raise_alert(db, f"security:{event}", "critical", f"{n} {what} nos últimos 15 minutos. Veja a auditoria.")
+            else:
+                resolve_alert(db, f"security:{event}")
+
     def learn(self) -> None:
         c = self.c
         for iid in c.settings.get("watchlist"):
@@ -77,6 +96,10 @@ class Runtime:
         db, now = self.c.db, now_ms()
         if not verify_chain(db):
             raise_alert(db, "audit", "critical", "A cadeia da auditoria não confere. Investigue antes de continuar.")
+        bad = [r["case_id"] for r in db.all("SELECT case_id, body_json, content_hash FROM cases")
+               if digest(json.loads(r["body_json"])) != r["content_hash"]]
+        if bad:
+            raise_alert(db, "case_integrity", "critical", f"{len(bad)} casos não conferem com o hash original.")
         self.backup()
         cutoff = now - int(self.c.settings.param("retention_days_intraday")) * 86_400_000
         with db.tx():
@@ -134,6 +157,9 @@ def overview(rt: Runtime) -> dict[str, Any]:
         "commit": c.config.git_commit, "environment": c.config.environment, "started_at": rt.started_at,
         "last_cycle": rt.last_cycle, "paused": s.get("paused"), "ingest_enabled": c.config.ingest_enabled,
         "persistent_storage": c.config.persistent_storage, "telegram_enabled": c.config.telegram_enabled,
+        "telegram_problem": c.config.telegram_problem,
+        "admins_without_mfa": db.scalar(
+            "SELECT COUNT(*) FROM users WHERE active=1 AND role IN ('admin','owner') AND mfa_secret IS NULL"),
         "operating_level": s.get("operating_level"), "risk_matrix": s.get("risk_matrix"), "watch": watch,
         "connectors": [known.get(n) or {"name": n, "status": "sem dados", "last_ok": None, "last_error": None}
                        for n in names],

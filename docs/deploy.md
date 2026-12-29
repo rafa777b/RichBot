@@ -34,6 +34,7 @@ Não use `railway.json`: foi descontinuado e serviços novos não o leem. Como a
 | `TELEGRAM_BOT_TOKEN` | para o bot | Token do BotFather. Use um bot diferente por ambiente |
 | `TELEGRAM_WEBHOOK_SECRET` | para o bot | 32 ou mais caracteres `A-Z a-z 0-9 _ -` |
 | `ALLOWED_TELEGRAM_USER_IDS` | para o bot | IDs numéricos separados por vírgula |
+| `DATA_ENCRYPTION_KEY` | sim | Chave Fernet do segundo fator. Sem ela, administradores não conseguem alterar nada |
 | `BACKUP_ENCRYPTION_KEY` | recomendada | Chave Fernet. Guarde uma cópia fora da Railway: sem ela o backup não abre |
 | `ALLOWED_HOSTS` | com domínio próprio | O domínio gerado já é aceito |
 | `PUBLIC_URL` | com domínio próprio | Endereço `https://` usado no webhook |
@@ -44,7 +45,7 @@ Não use `railway.json`: foi descontinuado e serviços novos não o leem. Como a
 ## 4. Verificar
 
 1. `https://SEU-DOMÍNIO/healthz` responde `{"status":"ok"}`.
-2. Crie o owner e **remova** `BOOTSTRAP_TOKEN`.
+2. Crie o owner, ative a verificação em duas etapas e **remova** `BOOTSTRAP_TOKEN`.
 3. Na tela Agora, confira o commit e que não há aviso de armazenamento durável.
 4. Fontes devem ficar "conectado". `HTTP 451` ou `403` na Binance indica recusa pela região do servidor: troque a região do serviço, se os termos da Binance permitirem o seu uso ali. Não use proxy para contornar.
 5. No Telegram, `/status` responde a você e não responde a outra conta.
@@ -53,7 +54,7 @@ Não use `railway.json`: foi descontinuado e serviços novos não o leem. Como a
 ## 5. Reverter
 
 - **Código:** na Railway, abra um deploy anterior e use Rollback; depois reverta o PR no GitHub.
-- **Banco:** faça backup, pause o sistema e rode `python -m richbot migrate N` com o código **novo**, que contém o `down`. Depois volte o código. A migração 2 → 1 apaga só o paper trading; a 1 → 0 apaga tudo.
+- **Banco:** faça backup, pause o sistema e rode `python -m richbot migrate N` com o código **novo**, que contém o `down`. Depois volte o código. A migração 3 → 2 apaga o segundo fator de todos; a 2 → 1 apaga só o paper trading; a 1 → 0 apaga tudo.
 - **Backup:** `python -m richbot restore-check ARQUIVO` decifra e valida. Pare o serviço, substitua `/data/richbot.db`, apague `richbot.db-wal` e `richbot.db-shm`, e inicie.
 - **Modelo:** "Reverter modelo" volta à taxa-base.
 

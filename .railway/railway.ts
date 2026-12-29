@@ -20,6 +20,7 @@ export default defineRailway((ctx) => {
       TELEGRAM_BOT_TOKEN: preserve(),
       TELEGRAM_WEBHOOK_SECRET: preserve(),
       ALLOWED_TELEGRAM_USER_IDS: preserve(),
+      DATA_ENCRYPTION_KEY: preserve(),
       BACKUP_ENCRYPTION_KEY: preserve(),
     },
   });

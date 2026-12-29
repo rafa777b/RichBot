@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from ..alerts import raise_alert
 from ..db import Database
 from ..market import store
 from ..util import INTERVAL_MS, AppError, canonical, digest, now_ms
@@ -145,8 +146,8 @@ def train(db: Database, instruments: list[str], interval: str, horizon: int, cos
     now = now_ms()
     version = f"logit-{interval}-h{horizon}-{digest([params, now])[:8]}"
     db.run("INSERT INTO models(version,created_at,interval,horizon_bars,dataset_hash,params_json,metrics_json,gate_passed,"
-           "status,trained_by) VALUES (?,?,?,?,?,?,?,?,'candidate',?)",
-           (version, now, interval, horizon, dhash, canonical(params), canonical(metrics), int(gate), trained_by))
+           "status,trained_by,params_hash) VALUES (?,?,?,?,?,?,?,?,'candidate',?,?)",
+           (version, now, interval, horizon, dhash, canonical(params), canonical(metrics), int(gate), trained_by, digest(params)))
     return {"version": version, "gate_passed": gate, "holdout": holdout, "folds_won": f"{wins} de {len(folds)}"}
 
 
@@ -154,4 +155,7 @@ def active(db: Database, interval: str, horizon: int) -> dict[str, Any] | None:
     m = db.one("SELECT * FROM models WHERE status='active' AND interval=? AND horizon_bars=?", (interval, horizon))
     if m:
         m["params"] = json.loads(m.pop("params_json"))
+        if digest(m["params"]) != m["params_hash"]:
+            raise_alert(db, "model_integrity", "critical", f"O modelo {m['version']} foi alterado fora do treino e não será usado.")
+            return None
     return m

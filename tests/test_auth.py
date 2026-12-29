@@ -8,7 +8,7 @@ from .conftest import PW, SETUP, Client, Env
 
 GETS = ["me", "overview", "candles", "analysis", "cases", "cases/x", "simulations", "paper", "models", "approvals", "settings", "context",
         "macro", "fiis", "audit", "users", "metrics"]
-POSTS = ["logout", "actions", "pause", "approvals/x/challenge", "approvals/x/approve", "approvals/x/reject", "users/1/invite",
+POSTS = ["logout", "password", "mfa/start", "mfa/confirm", "sessions/revoke", "users/1/revoke", "actions", "pause", "approvals/x/challenge", "approvals/x/approve", "approvals/x/reject", "users/1/invite",
          "context", "fiis", "cases/x/execution"]
 
 
@@ -112,7 +112,8 @@ def test_production_cookie_flags(tmp_path):
 
 
 @pytest.mark.parametrize("bad", [
-    {"APP_ENV": "prod"}, {"ALLOWED_TELEGRAM_USER_IDS": "abc"}, {"TELEGRAM_BOT_TOKEN": "x"}, {"BOOTSTRAP_TOKEN": "curto"},
+    {"APP_ENV": "prod"}, {"DATA_ENCRYPTION_KEY": "x"},
+    {"DATA_ENCRYPTION_KEY": "A" * 43 + "=", "BACKUP_ENCRYPTION_KEY": "A" * 43 + "="}, {"BOOTSTRAP_TOKEN": "curto"},
     {"APP_ENV": "production"}, {"PERSISTENT_STORAGE": "talvez"}])
 def test_config_fails_closed(bad):
     with pytest.raises(ConfigError):

@@ -25,7 +25,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .. import approvals, paper, security
+from .. import approvals, mfa, paper, security
 from ..actions import ACTIONS, Ctx, pause
 from ..analytics.analysis import analyse
 from ..analytics.fii import FiiData, evaluate
@@ -46,6 +46,9 @@ from ..util import INTERVAL_MS, AppError, Forbidden, canonical, now_ms, sha256
 log = logging.getLogger("richbot.web")
 STATIC = Path(__file__).parent / "static"
 MAX_BODY = 1_000_000
+MAX_WEBHOOK = 65_536
+# O que um administrador ainda sem segundo fator pode fazer: ativá-lo, conter um incidente e sair.
+NO_MFA_NEEDED = {"/api/mfa/start", "/api/mfa/confirm", "/api/logout", "/api/pause", "/api/sessions/revoke", "/api/password"}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 HEADERS = {
@@ -110,6 +113,22 @@ class SetupIn(Body):
 class LoginIn(Body):
     username: str = Field(max_length=64)
     password: str = Field(max_length=256)
+    code: str | None = Field(None, max_length=10)
+
+
+class PasswordIn(Body):
+    current: str = Field(max_length=256)
+    new: str = Field(max_length=256)
+    code: str | None = Field(None, max_length=10)
+
+
+class ReauthIn(Body):
+    password: str = Field(max_length=256)
+    code: str | None = Field(None, max_length=10)
+
+
+class CodeIn(Body):
+    code: str = Field(max_length=10)
 
 
 class InviteIn(Body):
@@ -126,6 +145,7 @@ class ActionIn(Body):
 class ApproveIn(Body):
     nonce: str = Field(max_length=32)
     password: str | None = Field(None, max_length=256)
+    code: str | None = Field(None, max_length=10)
 
 
 class ReasonIn(Body):
@@ -163,8 +183,10 @@ class App:
     def __init__(self, config: Config, transport: Transport | None = None, tg_send: TgSend | None = None,
                  background: bool = True) -> None:
         self.config = config
+        security.common_passwords()  # falha já na partida se a lista não estiver no pacote
         self.db = Database(config.database_path)
         self.db.migrate()
+        self.db.restrict()
         self.ctx = Ctx(self.db, Settings(self.db), config)
         approvals.recover(self.ctx)
         self.rt = Runtime(self.ctx, transport or ReadOnlyTransport())
@@ -175,6 +197,7 @@ class App:
         self.login_ip, self.login_all = RateLimiter(10, 60), RateLimiter(100, 60)
         self.writes = RateLimiter(60, 60)
         self.reads = RateLimiter(600, 60)
+        self.denials = RateLimiter(20, 60)
         self.cookie = "__Host-richbot" if config.secure_cookies else "richbot_dev"
         self.asgi = Starlette(
             routes=self._routes(), lifespan=self._lifespan,
@@ -209,7 +232,8 @@ class App:
                 log.exception("falha ao notificar alertas")
 
     async def _app_error(self, _: Request, exc: Exception) -> Response:
-        return JSONResponse({"error": str(exc)}, status_code=getattr(exc, "status", 400))
+        return JSONResponse({"error": str(exc), **({"mfa": True} if isinstance(exc, security.MfaRequired) else {})},
+                            status_code=getattr(exc, "status", 400))
 
     async def _crash(self, _: Request, exc: Exception) -> Response:
         log.error("erro não tratado", exc_info=exc)
@@ -222,7 +246,7 @@ class App:
             body = await self._json(req) if write else None
 
             def work() -> Any:
-                found = security.session_actor(self.db, req.cookies.get(self.cookie))
+                found = security.session_actor(self.db, req.cookies.get(self.cookie), touch="x-poll" not in req.headers)
                 if not found:
                     raise AppError("Entre para continuar.", 401)
                 actor, csrf = found
@@ -232,13 +256,24 @@ class App:
                         raise Forbidden("Sessão desatualizada. Recarregue a página.")
                 if not (self.writes if write else self.reads).allow(str(actor.id)):
                     raise AppError("Muitas requisições. Aguarde um minuto.", 429)
-                if not actor.at_least(role):
-                    raise Forbidden(f"Esta área exige o papel {role}.")
                 req.state.body, req.state.csrf = body, csrf
-                return fn(req, actor)
+                try:
+                    if not actor.at_least(role):
+                        raise Forbidden(f"Esta área exige o papel {role}.")
+                    if write and req.url.path not in NO_MFA_NEEDED and self.needs_mfa(actor):
+                        raise Forbidden("Ative a verificação em duas etapas antes de alterar algo.")
+                    return fn(req, actor)
+                except Forbidden:
+                    if self.denials.allow(str(actor.id)):
+                        audit(self.db, actor, "gui", "authz.denied", {"method": req.method, "path": req.url.path[:80]})
+                    raise
             out = await run_in_threadpool(work)
             return out if isinstance(out, Response) else JSONResponse(out)
         return route
+
+    def needs_mfa(self, actor: Actor) -> bool:
+        return bool(self.config.require_mfa and actor.at_least("admin")
+                    and not self.db.scalar("SELECT mfa_secret IS NOT NULL FROM users WHERE id=?", (actor.id,)))
 
     def public(self, fn: Callable[[Request], Any]) -> Callable[[Request], Awaitable[Response]]:
         async def route(req: Request) -> Response:
@@ -294,7 +329,7 @@ class App:
 
     def login(self, req: Request) -> Response:
         p = self.parse(LoginIn, req)
-        actor = security.check_password(self.db, p.username, p.password, "gui")
+        actor = security.check_password(self.db, p.username, p.password, "gui", self.config.data_encryption_key, p.code)
         audit(self.db, actor, "gui", "auth.login", {})
         return self._session(actor)
 
@@ -318,20 +353,25 @@ class App:
         return JSONResponse({"status": "ok"})
 
     async def webhook(self, req: Request) -> Response:
-        if not self.config.telegram_enabled or not self.bot.check_secret(
-                req.headers.get("x-telegram-bot-api-secret-token", "")):
+        given = req.headers.get("x-telegram-bot-api-secret-token", "")
+        if not await run_in_threadpool(self.bot.check_secret, given):
             return Response(status_code=404)
+        if not self.bot.global_limit.allow("all"):
+            return Response(status_code=429)
+        body = await req.body()
+        if len(body) > MAX_WEBHOOK:
+            return Response(status_code=413)
         try:
-            update = json.loads(await req.body())
+            update = json.loads(body)
         except ValueError:
             return Response(status_code=400)
-        if isinstance(update, dict):
-            await run_in_threadpool(self.bot.handle, update)
+        await run_in_threadpool(self.bot.handle, update)
         return Response(status_code=200)
 
     # --- leitura ---
     def me(self, req: Request, a: Actor) -> dict[str, Any]:
-        return {"username": a.username, "role": a.role, "csrf": req.state.csrf}
+        return {"username": a.username, "role": a.role, "csrf": req.state.csrf, "mfa_needed": self.needs_mfa(a),
+                "mfa": bool(self.db.scalar("SELECT mfa_secret IS NOT NULL FROM users WHERE id=?", (a.id,)))}
 
     def overview(self, _: Request, a: Actor) -> dict[str, Any]:
         return overview(self.rt)
@@ -413,7 +453,8 @@ class App:
         return {"chain_ok": verify_chain(self.db), "events": [{**r, "detail": json.loads(r.pop("detail_json"))} for r in rows]}
 
     def users(self, _: Request, a: Actor) -> list[dict[str, Any]]:
-        return self.db.all("SELECT id,username,role,telegram_id,active,password_hash IS NOT NULL has_password FROM users ORDER BY username")
+        return self.db.all("SELECT id,username,role,telegram_id,active,password_hash IS NOT NULL has_password,"
+                           "mfa_secret IS NOT NULL mfa FROM users ORDER BY username")
 
     def metric_view(self, _: Request, a: Actor) -> dict[str, Any]:
         return {"uptime_ms": now_ms() - self.rt.started_at, "last_cycle": self.rt.last_cycle, **self.metrics,
@@ -423,9 +464,36 @@ class App:
     # --- escrita ---
     def logout(self, req: Request, a: Actor) -> Response:
         self.db.run("DELETE FROM sessions WHERE token_hash=?", (sha256(req.cookies.get(self.cookie, "")),))
-        res = JSONResponse({"ok": True})
+        audit(self.db, a, "gui", "auth.logout", {})
+        res = JSONResponse({"ok": True}, headers={"Clear-Site-Data": '"cache", "storage"'})
         res.delete_cookie(self.cookie, path="/", secure=self.config.secure_cookies, httponly=True, samesite="strict")
         return res
+
+    def _reauth(self, a: Actor, password: str, code: str | None) -> None:
+        security.check_password(self.db, a.username, password, "gui", self.config.data_encryption_key, code)
+
+    def do_password(self, req: Request, a: Actor) -> dict[str, Any]:
+        p = self.parse(PasswordIn, req)
+        self._reauth(a, p.current, p.code)
+        security.change_password(self.db, a, p.new, req.cookies.get(self.cookie, ""))
+        return {"ok": True}
+
+    def mfa_start(self, req: Request, a: Actor) -> dict[str, Any]:
+        p = self.parse(ReauthIn, req)
+        self._reauth(a, p.password, p.code)
+        secret = mfa.enrol(self.db, self.config.data_encryption_key, a.id)
+        return {"secret": secret, "uri": f"otpauth://totp/RichBot:{a.username}?secret={secret}&issuer=RichBot"}
+
+    def mfa_confirm(self, req: Request, a: Actor) -> dict[str, Any]:
+        if not mfa.confirm(self.db, self.config.data_encryption_key, a.id, self.parse(CodeIn, req).code):
+            raise AppError("Código incorreto. Confira o horário do celular e tente o próximo código.")
+        audit(self.db, a, "gui", "user.mfa_enabled", {})
+        security.revoke_sessions(self.db, a, a.id, req.cookies.get(self.cookie, ""))
+        return {"ok": True}
+
+    def do_revoke(self, req: Request, a: Actor) -> dict[str, Any]:
+        uid = req.path_params.get("id", a.id)
+        return {"revoked": security.revoke_sessions(self.db, a, uid, req.cookies.get(self.cookie) if uid == a.id else None)}
 
     def act(self, req: Request, a: Actor) -> dict[str, Any]:
         p = self.parse(ActionIn, req)
@@ -445,7 +513,7 @@ class App:
     def do_approve(self, req: Request, a: Actor) -> dict[str, Any]:
         aid, p = req.path_params["id"], self.parse(ApproveIn, req)
         if approvals.view(self.ctx, aid)["risk"] == 4:  # confirmação reforçada
-            security.check_password(self.db, a.username, p.password or "", "gui")
+            self._reauth(a, p.password or "", p.code)
         return approvals.approve(self.ctx, a, aid, "gui", p.nonce)
 
     def do_reject(self, req: Request, a: Actor) -> dict[str, Any]:
@@ -504,7 +572,10 @@ class App:
             get("/api/context", self.context), get("/api/macro", self.macro), get("/api/fiis", self.fiis),
             get("/api/audit", self.audit_log, "admin"), get("/api/users", self.users, "admin"),
             get("/api/metrics", self.metric_view, "admin"),
-            post("/api/logout", self.logout), post("/api/actions", self.act), post("/api/pause", self.do_pause, "operator"),
+            post("/api/logout", self.logout), post("/api/password", self.do_password), post("/api/mfa/start", self.mfa_start),
+            post("/api/mfa/confirm", self.mfa_confirm), post("/api/sessions/revoke", self.do_revoke),
+            post("/api/users/{id:int}/revoke", self.do_revoke, "admin"),
+            post("/api/actions", self.act), post("/api/pause", self.do_pause, "operator"),
             post("/api/approvals/{id}/challenge", self.do_challenge), post("/api/approvals/{id}/approve", self.do_approve),
             post("/api/approvals/{id}/reject", self.do_reject), post("/api/users/{id:int}/invite", self.do_invite, "admin"),
             post("/api/context", self.add_context, "operator"), post("/api/fiis", self.add_fii, "operator"),

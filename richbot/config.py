@@ -26,6 +26,8 @@ class Config:
     telegram_webhook_secret: str = field(default="", repr=False)
     bootstrap_token: str = field(default="", repr=False)
     backup_encryption_key: str = field(default="", repr=False)
+    data_encryption_key: str = field(default="", repr=False)
+    telegram_problem: str = ""
 
     @property
     def secure_cookies(self) -> bool:
@@ -33,7 +35,13 @@ class Config:
 
     @property
     def telegram_enabled(self) -> bool:
-        return bool(self.telegram_bot_token and self.telegram_webhook_secret)
+        """Falha fechado: sem token, segredo e lista de IDs válidos, nenhum comando é atendido."""
+        return not self.telegram_problem and bool(
+            self.telegram_bot_token and self.telegram_webhook_secret and self.allowed_telegram_user_ids)
+
+    @property
+    def require_mfa(self) -> bool:
+        return self.environment != "development"
 
     def secrets(self) -> list[str]:
         values = (
@@ -41,6 +49,7 @@ class Config:
             self.telegram_webhook_secret,
             self.bootstrap_token,
             self.backup_encryption_key,
+            self.data_encryption_key,
         )
         return [v for v in values if v]
 
@@ -56,19 +65,39 @@ def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
     raise ConfigError(f"{name} deve ser true ou false")
 
 
+def _telegram(e: Mapping[str, str]) -> tuple[str, str, frozenset[int], str]:
+    """Devolve token, segredo, IDs e o motivo de o bot estar desligado. O motivo nunca contém valores."""
+    token, secret, raw = (e.get(k, "").strip() for k in
+                          ("TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "ALLOWED_TELEGRAM_USER_IDS"))
+    parts = [p.strip() for p in raw.split(",")] if raw else []
+    if not token and not secret:
+        problem = "TELEGRAM_BOT_TOKEN não definido"
+    elif not token or not secret:
+        problem = "TELEGRAM_BOT_TOKEN e TELEGRAM_WEBHOOK_SECRET precisam ser definidos juntos"
+    elif not re.fullmatch(r"\d{6,}:[A-Za-z0-9_-]{30,}", token):
+        problem = "TELEGRAM_BOT_TOKEN tem formato inválido"
+    elif not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", secret):
+        problem = "TELEGRAM_WEBHOOK_SECRET deve ter de 32 a 256 caracteres A-Z a-z 0-9 _ -"
+    elif not parts:
+        problem = "ALLOWED_TELEGRAM_USER_IDS ausente ou vazia"
+    elif not all(re.fullmatch(r"[1-9][0-9]{0,15}", p) for p in parts):
+        problem = "ALLOWED_TELEGRAM_USER_IDS contém entrada inválida; use só IDs numéricos separados por vírgula"
+    else:
+        return token, secret, frozenset(int(p) for p in parts), ""
+    return token, secret, frozenset(), problem  # uma entrada ruim invalida a lista inteira
+
+
 def load_config(env: Mapping[str, str] | None = None) -> Config:
     e = os.environ if env is None else env
     environment = e.get("APP_ENV", "development")
     if environment not in {"development", "staging", "production"}:
         raise ConfigError("APP_ENV deve ser development, staging ou production")
-    raw_ids = [p.strip() for p in e.get("ALLOWED_TELEGRAM_USER_IDS", "").split(",") if p.strip()]
-    if not all(p.isdigit() for p in raw_ids):
-        raise ConfigError("ALLOWED_TELEGRAM_USER_IDS aceita só IDs numéricos separados por vírgula")
-    token, secret = e.get("TELEGRAM_BOT_TOKEN", ""), e.get("TELEGRAM_WEBHOOK_SECRET", "")
-    if bool(token) != bool(secret):
-        raise ConfigError("TELEGRAM_BOT_TOKEN e TELEGRAM_WEBHOOK_SECRET precisam ser definidos juntos")
-    if secret and not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", secret):
-        raise ConfigError("TELEGRAM_WEBHOOK_SECRET deve ter de 32 a 256 caracteres A-Z a-z 0-9 _ -")
+    token, secret, ids, problem = _telegram(e)
+    for name in ("DATA_ENCRYPTION_KEY", "BACKUP_ENCRYPTION_KEY"):
+        if e.get(name) and not re.fullmatch(r"[A-Za-z0-9_-]{43}=", e[name]):
+            raise ConfigError(f"{name} deve ser uma chave Fernet")
+    if e.get("DATA_ENCRYPTION_KEY") and e.get("DATA_ENCRYPTION_KEY") == e.get("BACKUP_ENCRYPTION_KEY"):
+        raise ConfigError("DATA_ENCRYPTION_KEY e BACKUP_ENCRYPTION_KEY devem ser diferentes")
     bootstrap = e.get("BOOTSTRAP_TOKEN", "")
     if bootstrap and len(bootstrap) < 24:
         raise ConfigError("BOOTSTRAP_TOKEN deve ter ao menos 24 caracteres")
@@ -96,10 +125,12 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         allowed_hosts=tuple(dict.fromkeys(hosts)),
         persistent_storage=persistent,
         ingest_enabled=_flag(e, "INGEST_ENABLED", True),
-        allowed_telegram_user_ids=frozenset(int(p) for p in raw_ids),
+        allowed_telegram_user_ids=ids,
         git_commit=e.get("RAILWAY_GIT_COMMIT_SHA", "desconhecido")[:12],
         telegram_bot_token=token,
         telegram_webhook_secret=secret,
         bootstrap_token=bootstrap,
         backup_encryption_key=e.get("BACKUP_ENCRYPTION_KEY", ""),
+        data_encryption_key=e.get("DATA_ENCRYPTION_KEY", ""),
+        telegram_problem=problem,
     )
