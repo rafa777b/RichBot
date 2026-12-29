@@ -48,10 +48,21 @@ Escolhas conservadoras: se stop e alvo cabem na mesma vela, conta o stop; se o p
 
 Cotação, rendimentos, vacância e liquidez são informados por alguém, com fonte e data. O valor patrimonial por cota vem do informe mensal da CVM e aparece ao lado, com aviso se diferir mais de 2%. A ligação entre código e fundo usa o ISIN (`BRXXXXCTF…` = `XXXX11`); fundos fora dessa convenção ficam sem conferência. Sem mediana histórica de P/VP, rendimentos, regularidade, liquidez e vacância (exceto papel), ou com dados de mais de 45 dias, o fundo fica sem classificação.
 
+## Teste ao vivo
+
+`python -m richbot live-check` consulta todas as fontes de verdade, em banco temporário e sem credenciais.
+
+| Fonte | 2026-12-29, servidor do GitHub |
+|---|---|
+| Binance Spot | OK: 1499 velas de 4h, sem lacunas |
+| Binance USDⓈ-M | Recusada pela região (HTTP 451) |
+| Banco Central, Fed, BCE | OK |
+| CVM | OK: colunas conferidas com o arquivo real |
+
+Recusa por região não se contorna com proxy ou VPN: rode de um lugar em que a Binance atenda, conforme os termos dela.
+
 ## Não verificado
 
-- Os conectores foram testados com respostas sintéticas no formato documentado, não com as APIs ao vivo.
-- Os códigos 12 (CDI) e 433 (IPCA) do SGS devem ser conferidos no portal do Banco Central.
-- Os nomes das colunas da CVM vêm de projetos públicos que usam o arquivo, não do dicionário oficial. Se mudarem, a fonte aparece como indisponível.
+- A Binance USDⓈ-M ainda não foi confirmada ao vivo.
 - Não há conector de ações, índices ou cotação de FIIs: as fontes exigem contrato ou chave, e a escolha é sua. Até lá, use CSV.
 - Comunicados do Banco Central do Brasil não são coletados, porque não confirmei um feed oficial.

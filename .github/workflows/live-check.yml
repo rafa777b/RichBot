@@ -1,9 +1,7 @@
 name: Teste ao vivo das fontes
-# Manual, e em PRs que mexem nos conectores. Não é obrigatório para merge: depende de serviços de terceiros.
+# Só manual: depende de terceiros, e a Binance Futuros recusa a região dos servidores do GitHub (HTTP 451).
 on:
   workflow_dispatch:
-  pull_request:
-    paths: ["richbot/market/**", "richbot/live_check.py", ".github/workflows/live-check.yml"]
 permissions:
   contents: read
 jobs:
