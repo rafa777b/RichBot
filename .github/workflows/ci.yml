@@ -59,8 +59,8 @@ jobs:
       - run: docker build -t richbot .
       - name: Sobe e responde ao healthcheck com volume de root
         run: |
-          docker volume create d
-          docker run -d --name r --user 0 -p 8000:8000 -v d:/data -e RAILWAY_VOLUME_MOUNT_PATH=/data \
+          docker volume create richdata
+          docker run -d --name r --user 0 -p 8000:8000 -v richdata:/data -e RAILWAY_VOLUME_MOUNT_PATH=/data \
             -e APP_ENV=staging -e ALLOWED_HOSTS=localhost -e INGEST_ENABLED=false richbot
           for i in $(seq 30); do curl -fs localhost:8000/healthz && break; sleep 1; done
           curl -fs localhost:8000/healthz || { docker logs r; exit 1; }
