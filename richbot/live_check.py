@@ -34,7 +34,7 @@ def run(transport: Transport | None = None, out: Callable[[str], None] = print) 
             out(f"[FALHA] {name}: {exc}")
 
     out(f"Teste ao vivo em {fmt_both(now_ms())}\n")
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         db = Database(str(Path(folder) / "teste.db"))
         db.migrate()
         settings = Settings(db)

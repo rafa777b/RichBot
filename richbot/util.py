@@ -5,11 +5,19 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-BRT = ZoneInfo("America/Sao_Paulo")
+
+def _brasilia() -> tzinfo:
+    try:
+        return ZoneInfo("America/Sao_Paulo")
+    except ZoneInfoNotFoundError:  # o Windows não traz a base de fusos; sem horário de verão desde 2019, é UTC-3
+        return timezone(timedelta(hours=-3), "Brasília")
+
+
+BRT = _brasilia()
 
 INTERVAL_MS: dict[str, int] = {
     "15m": 900_000,

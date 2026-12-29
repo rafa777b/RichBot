@@ -228,3 +228,14 @@ def test_live_check_reports_success_and_failure():
     t.fail = SourceError("acesso recusado pela fonte ou pela região (HTTP 451)", permanent=True)
     lines.clear()
     assert run(t, lines.append) == 1 and "[FALHA] Binance Spot: acesso recusado" in "\n".join(lines)
+
+
+def test_works_without_timezone_database():
+    """Como no Windows, que não traz a base de fusos."""
+    import os
+    import subprocess
+    import sys
+    code = ("import sys; sys.modules['tzdata']=None; import richbot.util as u; "
+            "print(u.fmt_both(1767225600000), type(u.BRT).__name__)")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**os.environ, "PYTHONTZPATH": ""}, check=True)
+    assert "2025-12-31 21:00 Brasília" in r.stdout and "timezone" in r.stdout
