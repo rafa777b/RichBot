@@ -41,7 +41,7 @@ class MfaRequired(AppError):
 
 
 @cache
-def _common() -> frozenset[str]:
+def common_passwords() -> frozenset[str]:
     text = (Path(__file__).parent / "data" / "common_passwords.txt").read_text("utf-8")
     return frozenset(text.splitlines())
 
@@ -55,7 +55,7 @@ def check_new_password(password: str, username: str = "") -> None:
     rest = low
     for w in context:
         rest = rest.replace(w, "")
-    if low in _common() or len(set(low)) < 5 or (context and len(rest) < 8):
+    if low in common_passwords() or len(set(low)) < 5 or (context and len(rest) < 8):
         raise AppError("Esta senha é fácil de adivinhar. Use uma frase longa ou um gerenciador de senhas.")
 
 
@@ -191,14 +191,14 @@ def change_password(db: Database, actor: Actor, new: str, keep_token: str) -> No
         audit(db, actor, "gui", "user.password_changed", {})
 
 
-def revoke_sessions(db: Database, actor: Actor, user_id: int, keep_token: str = "") -> int:
+def revoke_sessions(db: Database, actor: Actor, user_id: int, keep_token: str | None = None) -> int:
     row = db.one("SELECT username, role FROM users WHERE id=?", (user_id,))
     if not row:
         raise AppError("Usuário não encontrado.", 404)
     if user_id != actor.id and actor.role != "owner" and ROLES[row["role"]] >= ROLES[actor.role]:
         raise Forbidden("Só o owner encerra sessões deste papel.")
     with db.tx():
-        n = db.run("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", (user_id, sha256(keep_token)))
+        n = db.run("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", (user_id, sha256(keep_token or "")))
         audit(db, actor, "gui", "session.revoked", {"user": row["username"], "count": n})
     return n
 

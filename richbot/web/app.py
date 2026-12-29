@@ -183,6 +183,7 @@ class App:
     def __init__(self, config: Config, transport: Transport | None = None, tg_send: TgSend | None = None,
                  background: bool = True) -> None:
         self.config = config
+        security.common_passwords()  # falha já na partida se a lista não estiver no pacote
         self.db = Database(config.database_path)
         self.db.migrate()
         self.db.restrict()
@@ -492,7 +493,7 @@ class App:
 
     def do_revoke(self, req: Request, a: Actor) -> dict[str, Any]:
         uid = req.path_params.get("id", a.id)
-        return {"revoked": security.revoke_sessions(self.db, a, uid, req.cookies.get(self.cookie, "") if uid == a.id else "")}
+        return {"revoked": security.revoke_sessions(self.db, a, uid, req.cookies.get(self.cookie) if uid == a.id else None)}
 
     def act(self, req: Request, a: Actor) -> dict[str, Any]:
         p = self.parse(ActionIn, req)
