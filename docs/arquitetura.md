@@ -6,6 +6,7 @@ Um único serviço Python (Starlette + SQLite) atende o painel, a API, o webhook
 flowchart LR
   B[Binance Spot e USDⓈ-M<br>endpoints públicos] --> T
   C[Banco Central SGS] --> T
+  F[CVM, Fed e BCE] --> T
   T[transport.py<br>só GET, lista fechada] --> P[providers.py<br>valida e normaliza]
   P --> S[(SQLite no volume)]
   CSV[CSV aprovado] --> S
@@ -40,6 +41,7 @@ flowchart LR
 | `cases` | Previsão imutável: corte, features, qualidade, contexto, modelo, código, hash |
 | `case_events` | Eventos anexados: resultado de mercado, inválido, relato da pessoa |
 | `models` | Candidatos, métricas, hash do dataset, aprovação |
+| `paper_trades`, `paper_events` | Posições fictícias e seus eventos, estes imutáveis |
 | `simulations` | Resultados hipotéticos, separados dos casos |
 | `approvals`, `challenges`, `votes` | Pedidos, códigos de uso único e votos |
 | `settings`, `settings_history` | Valor atual e histórico: quem, quando e por quê |

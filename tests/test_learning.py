@@ -216,9 +216,9 @@ def test_migrations_reverse_and_backup_restores(loaded, monkeypatch, capsys):
         root.handlers[:] = old
     assert "íntegro" in capsys.readouterr().out
     db = Database(":memory:")
-    assert db.migrate() == 1 and db.migrate(0) == 0
+    assert db.migrate() == 2 and db.migrate(1) == 1 and db.migrate(0) == 0
     left = {r["name"] for r in db.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
-    assert left == {"schema_version"} and db.migrate() == 1
+    assert left == {"schema_version"} and db.migrate() == 2
 
 
 def test_overview_states_persistence_limit(env):

@@ -5,11 +5,13 @@ Painel web e bot do Telegram para monitorar mercados, analisar ativos e rodar si
 ## O que faz
 
 - Coleta velas, bid/ask, funding e open interest da Binance (Spot e USDⓈ-M) por endpoints públicos, sem chave de API.
+- Coleta a profundidade do livro até 1% do preço.
+- Registra comunicados de política monetária do Fed e comunicados do BCE (título, link e data).
 - Coleta USD/BRL, CDI, Selic e IPCA do Banco Central (SGS).
 - Aceita séries CSV de qualquer outro ativo, com a fonte declarada.
 - Mostra análise hipotética com indicadores, zonas, regimes, conflitos e vetos.
-- Roda backtests walk-forward e cenários.
-- Avalia FIIs para longo prazo, a partir de dados que você informa.
+- Roda backtests walk-forward, cenários e paper trading contínuo.
+- Avalia FIIs para longo prazo, a partir de dados que você informa, com o valor patrimonial conferido na CVM.
 - Registra cada previsão como caso imutável e treina modelos em lote, sem promoção automática.
 
 ## Rodar localmente

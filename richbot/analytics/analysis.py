@@ -16,14 +16,11 @@ from ..market.store import Bars
 from ..settings import Settings
 from ..util import AppError, fmt_both, now_ms
 from . import indicators as ind
+from . import patterns
 
 MIN_BARS = 200
 UNAVAILABLE = {
-    "liquidações": "não há conector para esta série",
-    "profundidade": "o livro completo não é coletado",
-    "volume profile": "não implementado nesta versão",
-    "order block e FVG": "sem regra objetiva definida; peso zero",
-    "Fibonacci": "sem regra objetiva definida; peso zero",
+    "liquidações": "a Binance só as publica por WebSocket, que este sistema não usa",
 }
 
 
@@ -175,6 +172,32 @@ def plugs(b: Bars, tf: str, trend_lateral: bool) -> list[dict[str, Any]]:
     return out
 
 
+def pattern_rows(b: Bars, tf: str, near: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    c, h, lo = float(b["close"][-1]), float(b["high"][-1]), float(b["low"][-1])
+    out: list[dict[str, Any]] = []
+
+    def add(name: str, value: Any, state: str, signal: int, rule: str) -> None:
+        out.append({"plug": name, "timeframe": tf, "value": value, "state": state, "signal": signal, "weight": 1, "rule": rule})
+
+    name, s = patterns.candle_pattern(b, any(z["type"] == "suporte" for z in near), any(z["type"] == "resistência" for z in near))
+    add("Padrão de vela", name, "junto a zona" if s else "sem peso", s, "engolfo ou pin bar; só pontua junto a zona a favor")
+    vp = patterns.volume_profile(b)
+    if vp:
+        s = 1 if c > vp["vah"] else -1 if c < vp["val"] else 0
+        add("Volume profile (500 velas)", {k.upper(): _r(v) for k, v in vp.items()},
+            {1: "acima da área de valor", -1: "abaixo da área de valor", 0: "dentro da área de valor"}[s], s,
+            "área com 70% do volume; aproximado por velas")
+    for label, found in (("FVG", patterns.fair_value_gaps(b)), ("Order block", patterns.order_blocks(b))):
+        s, hit = patterns.zone_signal(found, lo, c, h)
+        add(label, f"{len(found)} abertas" if not hit else "; ".join(f"{_r(z['low'])} a {_r(z['high'])}" for z in hit[-3:]),
+            "tocada e respeitada" if hit else "sem toque agora", s, "toque na zona com fechamento a favor")
+    fib = patterns.fibonacci(b)
+    if fib:
+        add("Fibonacci", {"retração": fib["retraced"], **fib["levels"]}, "perna de alta" if fib["side"] > 0 else "perna de baixa",
+            fib["signal"], "retração de 50% a 78,6% da última perna de 3 ATR ou mais")
+    return out
+
+
 def _round_down(x: float, step: str | None) -> float:
     if not step or Decimal(step) == 0:
         return x
@@ -255,13 +278,15 @@ def analyse(db: Database, settings: Settings, iid: str, now: int | None = None) 
     rows.append({"plug": "Zona histórica", "timeframe": main, "value": [z["level"] for z in near],
                  "state": "perto de zona" if near else "sem zona a 1 ATR", "signal": zsig, "weight": 1,
                  "rule": "suporte a até 1 ATR +1; resistência −1"})
+    rows += pattern_rows(b, main, near)
     rows += plugs(b, main, st[main]["state"] == "lateral")
 
     vetoes: list[str] = []
     market: dict[str, Any] = {}
     if crypto:
         obs = {k: store.latest(db, f"{iid}:{k}") for k in
-               ("bid", "ask", "mark", "index", "funding_last", "funding_next_time", "oi", "oi_value", "long_short")}
+               ("bid", "ask", "depth_bid", "depth_ask", "depth_reach", "mark", "index",
+                "funding_last", "funding_next_time", "oi", "oi_value", "long_short")}
         fresh = {k: o for k, o in obs.items() if o and now - o["event_time"] < 6 * 3_600_000}
         market = {k: ({"value": o["value"], "at": o["event_time"]} if o else None) for k, o in obs.items()}
         if "bid" in fresh and "ask" in fresh and now - fresh["bid"]["event_time"] < 1_800_000:
@@ -272,6 +297,16 @@ def analyse(db: Database, settings: Settings, iid: str, now: int | None = None) 
                 vetoes.append(f"spread de {spread:.1f} bps acima do limite")
         else:
             missing.append("spread recente")
+        if all(k in fresh for k in ("depth_bid", "depth_ask", "depth_reach")):
+            thin = min(fresh["depth_bid"]["value"], fresh["depth_ask"]["value"])
+            if thin < params["min_depth_quote"]:
+                if fresh["depth_reach"]["value"] >= 1:
+                    vetoes.append(f"livro raso: {thin:,.0f} {inst['currency']} a até 1% do preço".replace(",", "."))
+                else:
+                    reach = f"{fresh['depth_reach']['value']:.2f}".replace(".", ",")
+                    missing.append(f"profundidade até 1% (o livro recebido alcança {reach}%)")
+        else:
+            missing.append("profundidade recente do livro")
         if inst["provider"] == "binance_usdm":
             if "funding_last" in fresh:
                 f = fresh["funding_last"]["value"] * 100
@@ -332,7 +367,7 @@ def analyse(db: Database, settings: Settings, iid: str, now: int | None = None) 
             vetoes.append(f"retorno/risco líquido até o primeiro alvo é {rr}, abaixo de 2")
     pos, neg = [r["plug"] for r in rows if r["points"] > 0], [r["plug"] for r in rows if r["points"] < 0]
     if vetoes:
-        blocked = any("status" in v or "spread" in v or "atrasadas" in v for v in vetoes)
+        blocked = any("status" in v or "spread" in v or "atrasadas" in v or "livro raso" in v for v in vetoes)
         decision = "NÃO OPERAR" if blocked else "AGUARDAR"
     else:
         decision = {"compra": "COMPRA (hipotética)", "venda": "VENDA (hipotética)", None: "AGUARDAR"}[side]

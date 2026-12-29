@@ -16,12 +16,15 @@ import requests
 
 MAX_BYTES = 12_000_000
 ALLOWED: dict[str, re.Pattern[str]] = {
-    "data-api.binance.vision": re.compile(r"/api/v3/(time|exchangeInfo|klines|ticker/bookTicker)"),
+    "data-api.binance.vision": re.compile(r"/api/v3/(time|exchangeInfo|klines|depth|ticker/bookTicker)"),
     "fapi.binance.com": re.compile(
-        r"/fapi/v1/(time|exchangeInfo|klines|premiumIndex|fundingRate|ticker/bookTicker)"
+        r"/fapi/v1/(time|exchangeInfo|klines|depth|premiumIndex|fundingRate|ticker/bookTicker)"
         r"|/futures/data/(openInterestHist|globalLongShortAccountRatio)"
     ),
     "api.bcb.gov.br": re.compile(r"/dados/serie/bcdata\.sgs\.\d{1,6}/dados"),
+    "dados.cvm.gov.br": re.compile(r"/dados/FII/DOC/INF_MENSAL/DADOS/inf_mensal_fii_20\d\d\.zip"),
+    "www.federalreserve.gov": re.compile(r"/feeds/press_monetary\.xml"),
+    "www.ecb.europa.eu": re.compile(r"/rss/press\.html"),
 }
 
 
@@ -39,6 +42,7 @@ class SchemaError(SourceError):
 
 class Transport(Protocol):
     def get(self, host: str, path: str, params: Mapping[str, str | int]) -> Any: ...
+    def get_bytes(self, host: str, path: str) -> bytes: ...
 
 
 class ReadOnlyTransport:
@@ -47,6 +51,15 @@ class ReadOnlyTransport:
         self._attempts = attempts
 
     def get(self, host: str, path: str, params: Mapping[str, str | int]) -> Any:
+        try:
+            return json.loads(self._fetch(host, path, params))
+        except ValueError:
+            raise SchemaError("resposta não é JSON") from None
+
+    def get_bytes(self, host: str, path: str) -> bytes:
+        return self._fetch(host, path, {})
+
+    def _fetch(self, host: str, path: str, params: Mapping[str, str | int]) -> bytes:
         rule = ALLOWED.get(host)
         if rule is None or not rule.fullmatch(path):
             raise SourceError(f"destino não permitido: {host}{path}", permanent=True)
@@ -60,7 +73,7 @@ class ReadOnlyTransport:
             time.sleep(2**attempt * 0.5 + random.random() * 0.5)  # noqa: S311  # nosec B311
         raise AssertionError("inalcançável")
 
-    def _once(self, host: str, path: str, params: Mapping[str, str | int]) -> Any:
+    def _once(self, host: str, path: str, params: Mapping[str, str | int]) -> bytes:
         try:
             with self._s.get(
                 f"https://{host}{path}", params=dict(params), timeout=(5, 20), allow_redirects=False, stream=True
@@ -82,7 +95,4 @@ class ReadOnlyTransport:
             raise SourceError(f"erro da fonte (HTTP {status})")
         if status != 200:
             raise SourceError(f"requisição recusada (HTTP {status})", permanent=True)
-        try:
-            return json.loads(body)
-        except ValueError:
-            raise SchemaError("resposta não é JSON") from None
+        return body

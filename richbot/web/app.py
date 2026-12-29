@@ -25,7 +25,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .. import approvals, security
+from .. import approvals, paper, security
 from ..actions import ACTIONS, Ctx, pause
 from ..analytics.analysis import analyse
 from ..analytics.fii import FiiData, evaluate
@@ -375,6 +375,9 @@ class App:
         rows = self.db.all("SELECT * FROM simulations ORDER BY created_at DESC LIMIT 20")
         return [{**r, "params": json.loads(r.pop("params_json")), "result": json.loads(r.pop("result_json"))} for r in rows]
 
+    def paper_view(self, _: Request, a: Actor) -> dict[str, Any]:
+        return {**paper.summary(self.db), "enabled": bool(self.ctx.settings.param("paper_enabled"))}
+
     def models(self, _: Request, a: Actor) -> list[dict[str, Any]]:
         rows = self.db.all("SELECT version,created_at,status,gate_passed,trained_by,promoted_by,promoted_at,metrics_json "
                            "FROM models ORDER BY created_at DESC LIMIT 30")
@@ -401,7 +404,8 @@ class App:
         rows = self.db.all("SELECT * FROM fii_snapshots f WHERE id=(SELECT id FROM fii_snapshots g WHERE g.ticker=f.ticker "
                            "ORDER BY as_of DESC, id DESC LIMIT 1) ORDER BY ticker")
         return [{"as_of": r["as_of"], "source": r["source"], "data": json.loads(r["data_json"]),
-                 "result": evaluate(r["ticker"], FiiData(**json.loads(r["data_json"])), (now_ms() - r["as_of"]) / 86_400_000)}
+                 "result": evaluate(r["ticker"], FiiData(**json.loads(r["data_json"])), (now_ms() - r["as_of"]) / 86_400_000),
+                 "cvm": store.latest(self.db, f"cvm:{r['ticker'].removesuffix('B')}:nav")}
                 for r in rows]
 
     def audit_log(self, _: Request, a: Actor) -> dict[str, Any]:
@@ -495,7 +499,7 @@ class App:
             Route("/api/accept-invite", self.public(self.accept_invite), methods=["POST"]),
             get("/api/me", self.me), get("/api/overview", self.overview), get("/api/candles", self.candles),
             get("/api/analysis", self.analysis), get("/api/cases", self.case_list), get("/api/cases/{id}", self.case),
-            get("/api/simulations", self.simulations), get("/api/models", self.models),
+            get("/api/simulations", self.simulations), get("/api/paper", self.paper_view), get("/api/models", self.models),
             get("/api/approvals", self.approval_list), get("/api/settings", self.settings),
             get("/api/context", self.context), get("/api/macro", self.macro), get("/api/fiis", self.fiis),
             get("/api/audit", self.audit_log, "admin"), get("/api/users", self.users, "admin"),

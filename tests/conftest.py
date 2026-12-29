@@ -59,6 +59,8 @@ class FakeTransport:
                                      {"filterType": "NOTIONAL", "minNotional": "5"}]} for s in names]}
         if path.endswith("klines"):
             return self.klines(params["symbol"], params["interval"], params.get("startTime", 0), params["limit"])
+        if path.endswith("depth"):
+            return {"bids": [[str(100 - i * .01), "50"] for i in range(200)], "asks": [[str(100.01 + i * .01), "50"] for i in range(200)]}
         if path.endswith("bookTicker"):
             return {"symbol": params["symbol"], "bidPrice": "100.00", "askPrice": "100.01", "time": t}
         if path.endswith("premiumIndex"):
@@ -72,6 +74,16 @@ class FakeTransport:
         if "bcdata" in path:
             return [{"data": "01/12/2026", "valor": "1.5"}]
         raise AssertionError(path)
+
+    files: dict[str, bytes] = {}
+
+    def get_bytes(self, host: str, path: str) -> bytes:
+        self.calls.append((host, path))
+        if self.fail:
+            raise self.fail
+        if path in self.files:
+            return self.files[path]
+        raise SourceError("requisição recusada (HTTP 404)", permanent=True)
 
 
 class Client:

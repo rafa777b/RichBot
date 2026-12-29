@@ -1,15 +1,16 @@
 # Deploy na Railway
 
-## 1. Proteger o `main` no GitHub (antes do primeiro merge)
+## 1. Proteger o `main` no GitHub
 
-Em Settings, Rules, Rulesets, crie uma regra para `main`:
+A regra está pronta em `.github/rulesets/main.json`: exige pull request, os checks `test`, `security` e `image`, e bloqueia force push e exclusão, sem exceções.
 
-- exigir pull request, com ao menos 1 aprovação e revisão de Code Owners;
-- exigir os checks `test`, `security` e `image`;
-- bloquear force push e exclusão, sem exceção para administradores;
-- em Settings, Actions: exigir aprovação para workflows de forks.
+1. Baixe o arquivo.
+2. Em Settings, Rules, Rulesets: New ruleset, **Import a ruleset**, escolha o arquivo e clique em Create.
+3. Em Settings, Actions, General: exija aprovação para workflows de forks.
 
-Quem abre o PR não pode aprová-lo. Se você trabalha só, convide outra pessoa ou aceite conscientemente dispensar a aprovação. O auto-merge está desligado. Se for ligado, só depois dessas regras: sem elas, ele não protege nada.
+**Repositório privado:** no GitHub Free, rulesets só valem em repositórios públicos. Para manter a proteção em um privado é preciso GitHub Pro ou superior.
+
+A regra não exige aprovação de outra pessoa, porque o GitHub não deixa o autor aprovar o próprio PR e você ficaria travado. Quando houver uma segunda pessoa, mude para 1 aprovação e ligue a revisão de Code Owners. Só ligue o auto-merge depois disso.
 
 ## 2. Criar os serviços
 
@@ -52,7 +53,7 @@ Não use `railway.json`: foi descontinuado e serviços novos não o leem. Como a
 ## 5. Reverter
 
 - **Código:** na Railway, abra um deploy anterior e use Rollback; depois reverta o PR no GitHub.
-- **Banco:** faça backup, pause o sistema e rode `python -m richbot migrate N` com o código **novo**, que contém o `down`. Depois volte o código. A migração 1 → 0 apaga tudo.
+- **Banco:** faça backup, pause o sistema e rode `python -m richbot migrate N` com o código **novo**, que contém o `down`. Depois volte o código. A migração 2 → 1 apaga só o paper trading; a 1 → 0 apaga tudo.
 - **Backup:** `python -m richbot restore-check ARQUIVO` decifra e valida. Pare o serviço, substitua `/data/richbot.db`, apague `richbot.db-wal` e `richbot.db-shm`, e inicie.
 - **Modelo:** "Reverter modelo" volta à taxa-base.
 
