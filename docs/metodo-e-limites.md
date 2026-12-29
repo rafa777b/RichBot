@@ -10,11 +10,29 @@ Nada aqui é recomendação de investimento. Padrões históricos podem não se 
 - A confiança nunca é "alta": os pesos seguem a regra pedida, mas não foram validados como estratégia.
 - O plano é texto para conferência manual. Não sugere alavancagem.
 
-**Não disponíveis nesta versão:** liquidações, profundidade do livro, volume profile, order blocks/FVG, Fibonacci. Aparecem como ausentes, nunca com valor inventado. O VWAP é móvel, de 20 velas, e não ancorado.
+Regras dos padrões, em `richbot/analytics/patterns.py`:
+
+| Padrão | Regra | Quando pontua |
+|---|---|---|
+| Volume profile | 500 velas, 60 faixas, área de 70%; volume espalhado por igual em cada vela (aproximação) | Fora da área de valor |
+| FVG | 3 velas sem sobreposição, corpo central ≥1 ATR; some quando preenchido | Toque com fechamento a favor |
+| Order block | Última vela oposta antes de corpo ≥1 ATR que fecha além de pivô 3+3 confirmado | Toque com fechamento a favor |
+| Fibonacci | Última perna entre pivôs confirmados, ≥3 ATR | Retração de 50% a 78,6% |
+| Engolfo e pin bar | Corpo e pavios relativos ao ATR e à amplitude | Só junto a zona a favor |
+
+Livro abaixo de `min_depth_quote` a até 1% do preço veta a análise. Se o livro recebido não alcança 1%, isso é dito, e não vira veto.
+
+**Não disponível:** liquidações. A Binance encerrou a consulta REST e só as publica por WebSocket. O VWAP é móvel, de 20 velas, e não ancorado.
 
 ## Backtest
 
 Sinal no fechamento, execução na abertura seguinte. O parâmetro de cada janela é escolhido só com dados anteriores a ela. Inclui taxa e slippage configuráveis, e funding onde houver histórico coletado. Não modela impacto de preço, liquidez nem gaps dentro da vela.
+
+## Paper trading
+
+Desligado por padrão (`paper_enabled`). Quando ligado, um plano hipotético sem veto, em 4h, abre uma posição fictícia na abertura da vela seguinte. Metade sai no alvo 1 e o stop vai para a entrada; o resto sai no alvo 2, no stop ou após 60 velas. Resultado em R, com taxa, slippage e funding coletado.
+
+Escolhas conservadoras: se stop e alvo cabem na mesma vela, conta o stop; se o preço abre além do stop, sai na abertura. Como os vetos são exigentes, espere poucas posições: amostra pequena não prova nada.
 
 ## Casos e modelos
 
@@ -28,10 +46,12 @@ Sinal no fechamento, execução na abertura seguinte. O parâmetro de cada janel
 
 ## FIIs
 
-Não há conector: os dados são informados por alguém, com fonte e data. Sem mediana histórica de P/VP, rendimentos, regularidade, liquidez e vacância (exceto papel), ou com dados de mais de 45 dias, o fundo fica sem classificação.
+Cotação, rendimentos, vacância e liquidez são informados por alguém, com fonte e data. O valor patrimonial por cota vem do informe mensal da CVM e aparece ao lado, com aviso se diferir mais de 2%. A ligação entre código e fundo usa o ISIN (`BRXXXXCTF…` = `XXXX11`); fundos fora dessa convenção ficam sem conferência. Sem mediana histórica de P/VP, rendimentos, regularidade, liquidez e vacância (exceto papel), ou com dados de mais de 45 dias, o fundo fica sem classificação.
 
 ## Não verificado
 
 - Os conectores foram testados com respostas sintéticas no formato documentado, não com as APIs ao vivo.
 - Os códigos 12 (CDI) e 433 (IPCA) do SGS devem ser conferidos no portal do Banco Central.
-- Paper trading contínuo, notícias automáticas e conectores de bolsas não foram implementados.
+- Os nomes das colunas da CVM vêm de projetos públicos que usam o arquivo, não do dicionário oficial. Se mudarem, a fonte aparece como indisponível.
+- Não há conector de ações, índices ou cotação de FIIs: as fontes exigem contrato ou chave, e a escolha é sua. Até lá, use CSV.
+- Comunicados do Banco Central do Brasil não são coletados, porque não confirmei um feed oficial.

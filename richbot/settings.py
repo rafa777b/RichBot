@@ -23,6 +23,8 @@ PARAMS: dict[str, tuple[float, float, float, str]] = {
     "max_spread_bps": (10, 0.1, 500, "Spread acima do qual a análise é vetada"),
     "funding_extreme_pct": (0.05, 0.01, 2, "Funding por período considerado extremo, em %"),
     "auto_sim_daily_limit": (20, 0, 500, "Simulações automáticas por dia antes de exigir aprovação"),
+    "min_depth_quote": (100_000, 0, 1e9, "Valor mínimo no livro a até 1% do preço, por lado"),
+    "paper_enabled": (0, 0, 1, "Paper trading contínuo (1 = ligado)"),
     "approval_minutes": (10, 2, 60, "Validade de uma aprovação, em minutos"),
     "retention_days_intraday": (730, 90, 3650, "Retenção de velas de 15m e 1h, em dias"),
 }

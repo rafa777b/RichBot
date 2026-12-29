@@ -134,8 +134,8 @@ def _params_after(c: Ctx, p: SetParam) -> dict[str, Any]:
     _, lo, hi, desc = PARAMS[p.name]
     if not lo <= p.value <= hi:
         raise AppError(f"{desc}: use um valor de {lo:g} a {hi:g}.")
-    if p.name == "horizon_bars" and p.value != int(p.value):
-        raise AppError("O horizonte precisa ser um número inteiro de velas.")
+    if p.name in ("horizon_bars", "paper_enabled") and p.value != int(p.value):
+        raise AppError("Este parâmetro precisa ser um número inteiro.")
     return {p.name: p.value}
 
 

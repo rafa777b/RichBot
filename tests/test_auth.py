@@ -6,7 +6,7 @@ from richbot.web.app import App
 
 from .conftest import PW, SETUP, Client, Env
 
-GETS = ["me", "overview", "candles", "analysis", "cases", "cases/x", "simulations", "models", "approvals", "settings", "context",
+GETS = ["me", "overview", "candles", "analysis", "cases", "cases/x", "simulations", "paper", "models", "approvals", "settings", "context",
         "macro", "fiis", "audit", "users", "metrics"]
 POSTS = ["logout", "actions", "pause", "approvals/x/challenge", "approvals/x/approve", "approvals/x/reject", "users/1/invite",
          "context", "fiis", "cases/x/execution"]

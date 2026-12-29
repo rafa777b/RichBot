@@ -9,7 +9,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import __version__, paper
 from .actions import Ctx
 from .alerts import raise_alert, resolve_alert
 from .approvals import expire
@@ -30,7 +30,7 @@ class Runtime:
         self.ingestor = Ingestor(ctx.db, transport, ctx.settings)
         self.started_at = now_ms()
         self.last_cycle: int | None = None
-        self._next = {"ingest": 0, "macro": 0, "daily": 0}
+        self._next = {"ingest": 0, "macro": 0, "official": 0, "daily": 0}
 
     def tick(self) -> None:
         """Um passo falho não impede os outros, e vira alerta."""
@@ -46,7 +46,11 @@ class Runtime:
             if c.config.ingest_enabled and now >= self._next["macro"]:
                 self._next["macro"] = now + 6 * 3_600_000
                 self._step("séries do Banco Central", self.ingestor.run_macro)
+            if c.config.ingest_enabled and now >= self._next["official"]:
+                self._next["official"] = now + 3 * 3_600_000
+                self._step("fontes oficiais", self.ingestor.run_official)
             self._step("casos", self.learn)
+            self._step("paper trading", lambda: paper.step(c.db, c.settings))
         self.last_cycle = now_ms()
 
     def _step(self, name: str, fn: Any) -> None:
@@ -122,7 +126,8 @@ def overview(rt: Runtime) -> dict[str, Any]:
         watch.append({"id": iid, "instrument": inst,
                       "quality": [store.quality(db, iid, iv, s.param("stale_factor"), now) for iv in s.get("intervals")]})
     known = {r["name"]: r for r in db.all("SELECT * FROM connectors")}
-    names = sorted({i["id"].partition(":")[0] for i in watch if not i["id"].startswith("csv:")} | {"bcb_sgs"})
+    official = {"bcb_sgs", "feed_fed", "feed_bce"} | ({"cvm_fii"} & set(known))
+    names = sorted({i["id"].partition(":")[0] for i in watch if not i["id"].startswith("csv:")} | official)
     m = db.one("SELECT version,interval,horizon_bars,promoted_at FROM models WHERE status='active'")
     return {
         "now": now, "timezone": "America/Sao_Paulo (UTC-3); dados em UTC", "version": __version__,
