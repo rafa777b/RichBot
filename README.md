@@ -28,6 +28,14 @@ python -m richbot serve
 
 Abra http://localhost:8000 e crie o owner com o token exibido. O programa lê variáveis do ambiente e não carrega `.env` sozinho.
 
+## Testar as fontes reais
+
+```bash
+python -m richbot live-check
+```
+
+Só leitura, sem chave de API. Mostra o que cada fonte respondeu.
+
 ## Testes
 
 ```bash

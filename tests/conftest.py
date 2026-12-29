@@ -52,6 +52,8 @@ class FakeTransport:
         if self.fail:
             raise self.fail
         t = self.anchor
+        if path.endswith("/time"):
+            return {"serverTime": now_ms()}
         if path.endswith("exchangeInfo"):
             names = [params["symbol"]] if "symbol" in params else ["BTCUSDT", "ETHUSDT"]
             return {"symbols": [{"symbol": s, "status": "TRADING", "baseAsset": s[:-4], "quoteAsset": "USDT",
