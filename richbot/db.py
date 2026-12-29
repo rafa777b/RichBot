@@ -11,6 +11,25 @@ from typing import Any
 
 from .util import now_ms
 
+# Operações que a aplicação pode usar depois de iniciada. DDL, PRAGMA, ATTACH e extensões ficam de fora.
+_RUNTIME = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
+            sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE}
+_WRITES = {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE}
+_APPEND_ONLY = {"audit", "cases", "case_events", "paper_events", "settings_history", "candle_revisions"}
+
+
+def _authorise(action: int, arg1: str | None, arg2: str | None, _db: str | None, _trigger: str | None) -> int:
+    if action not in _RUNTIME:
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_FUNCTION and (arg2 or "").lower() == "load_extension":
+        return sqlite3.SQLITE_DENY
+    if action in _WRITES and ((arg1 or "").startswith("sqlite_") or arg1 == "schema_version"):
+        return sqlite3.SQLITE_DENY
+    if action != sqlite3.SQLITE_INSERT and action in _WRITES and arg1 in _APPEND_ONLY:
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
 MIGRATIONS = Path(__file__).parent / "migrations"
 
 
@@ -28,6 +47,17 @@ class Database:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=5000")
+
+    def restrict(self) -> None:
+        """Reduz os privilégios desta conexão ao que o runtime usa. Migrações rodam antes, em conexão sem esta trava.
+
+        O SQLite não tem usuários nem GRANT; este é o equivalente disponível. Não protege contra quem controla o processo.
+        """
+        with self._lock:
+            self._conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+            self._conn.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, 100_000)
+            self._conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 20_000_000)
+            self._conn.set_authorizer(_authorise)
 
     @contextmanager
     def tx(self) -> Iterator[None]:

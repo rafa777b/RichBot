@@ -5,3 +5,4 @@ types-requests
 ruff
 bandit
 pip-audit
+pip-tools

@@ -1,4 +1,4 @@
-"""python -m richbot serve | migrate [N] | backup | restore-check ARQUIVO | verify-audit"""
+"""python -m richbot serve | migrate [N] | backup | restore-check ARQUIVO | verify-audit | reset-mfa USUÁRIO"""
 
 from __future__ import annotations
 
@@ -53,6 +53,14 @@ def main(argv: list[str]) -> int:
         ok = verify_chain(db)
         print("auditoria íntegra" if ok else "auditoria VIOLADA")
         return 0 if ok else 1
+    if cmd == "reset-mfa" and len(argv) == 2:
+        from .audit import audit
+
+        n = db.run("UPDATE users SET mfa_secret=NULL, mfa_pending=NULL WHERE username=?", (argv[1],))
+        db.run("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE username=?)", (argv[1],))
+        audit(db, None, "servidor", "user.mfa_reset", {"user": argv[1], "changed": n})
+        print("verificação removida" if n else "usuário não encontrado")
+        return 0 if n else 1
     if cmd == "backup":
         from .market.transport import ReadOnlyTransport
         from .runtime import Runtime

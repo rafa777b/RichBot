@@ -138,8 +138,7 @@ def test_audit_is_append_only_and_chained(env):
     for sql in ("UPDATE audit SET actor='x'", "DELETE FROM audit"):
         with pytest.raises(sqlite3.Error):
             env.db.run(sql)
-    env.db.run("DROP TRIGGER audit_no_update")
-    env.db.run("UPDATE audit SET actor='x' WHERE id=1")
+    env.raw("DROP TRIGGER audit_no_update", "UPDATE audit SET actor='x' WHERE id=1")
     assert not verify_chain(env.db)
 
 
@@ -149,16 +148,16 @@ def test_telegram_rejects_bad_secret(env):
     assert s == 404 and env.client().post("/telegram/webhook", {"update_id": 1})[0] == 404
 
 
-def test_telegram_silent_for_strangers_groups_and_forwards(env):
-    assert env.tg(9999, "/status") is None
-    assert env.tg(1002, "/status") is None  # está na variável, mas não tem usuário
+def test_telegram_refuses_strangers_groups_and_forwards(env):
+    assert env.tg(9999, "/status") == "Acesso não autorizado."
+    assert env.tg(1002, "/status") == "Acesso não autorizado."  # está na variável, mas não tem usuário
     env.add_user("fora", "admin", 5555)
-    assert env.tg(5555, "/status") is None  # tem usuário, mas não está na variável
+    assert env.tg(5555, "/status") == "Acesso não autorizado."  # tem usuário, mas não está na variável
     assert env.tg(1001, "/pause x", chat={"id": -5, "type": "group"}) is None
     assert env.tg(1001, "/pause x", forward_origin={"type": "user"}) is None
     assert not env.ctx.settings.get("paused")
     env.db.run("UPDATE users SET active=0 WHERE username='dona'")
-    assert env.tg(1001, "/status") is None
+    assert env.tg(1001, "/status") == "Acesso não autorizado."
 
 
 def test_telegram_replay_ignored(env):

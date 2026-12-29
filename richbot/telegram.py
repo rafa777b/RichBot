@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 import requests
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import approvals
 from .actions import Ctx, pause
@@ -16,10 +17,41 @@ from .analytics.analysis import analyse, report_text
 from .audit import audit
 from .runtime import Runtime, overview
 from .security import Actor, RateLimiter
-from .util import AppError, fmt_both, now_ms
+from .util import AppError, Forbidden, fmt_both, now_ms
 
 log = logging.getLogger("richbot.telegram")
 METHODS = {"sendMessage", "setWebhook"}
+MAX_AGE_S = 600
+
+
+class _From(BaseModel):
+    model_config = ConfigDict(strict=True)
+    id: int = Field(gt=0)
+    is_bot: bool = False
+
+
+class _Chat(BaseModel):
+    model_config = ConfigDict(strict=True)
+    id: int
+    type: str = Field(max_length=20)
+
+
+class _Message(BaseModel):
+    model_config = ConfigDict(strict=True)
+    sender: _From = Field(alias="from")
+    chat: _Chat
+    date: int = Field(gt=0)
+    text: str = Field(max_length=4096)
+    forward_origin: dict[str, Any] | None = None
+    sender_chat: dict[str, Any] | None = None
+
+
+class _Update(BaseModel):
+    model_config = ConfigDict(strict=True)
+    update_id: int = Field(ge=0)
+    message: _Message
+
+
 HELP = """Comandos
 /status: estado do sistema
 /report binance_spot:BTCUSDT: análise hipotética
@@ -79,43 +111,52 @@ class Bot:
         self.c, self.rt, self.send = ctx, runtime, send
         self._limit = RateLimiter(20, 60)
         self._denied = RateLimiter(3, 3600)
+        self._bad_secret = RateLimiter(5, 3600)
+        self.global_limit = RateLimiter(120, 60)
 
     def check_secret(self, header: str) -> bool:
-        want = self.c.config.telegram_webhook_secret
-        return bool(want) and hmac.compare_digest(header.encode(), want.encode())
+        if not self.c.config.telegram_enabled:
+            return False
+        if hmac.compare_digest(header.encode(), self.c.config.telegram_webhook_secret.encode()):
+            return True
+        if self._bad_secret.allow("all"):
+            audit(self.c.db, None, "telegram", "telegram.bad_secret", {})
+        return False
 
     def actor(self, telegram_id: int) -> Actor | None:
         """Exige as duas coisas: estar na variável do servidor e ter usuário ativo vinculado."""
-        if telegram_id not in self.c.config.allowed_telegram_user_ids:
+        if not self.c.config.telegram_enabled or telegram_id not in self.c.config.allowed_telegram_user_ids:
             return None
         u = self.c.db.one("SELECT id,username,role FROM users WHERE telegram_id=? AND active=1", (telegram_id,))
         return Actor(u["id"], u["username"], u["role"]) if u else None
 
-    def handle(self, update: dict[str, Any]) -> None:
-        uid = update.get("update_id")
-        msg = update.get("message")
-        if not isinstance(uid, int) or not isinstance(msg, dict):
+    def handle(self, raw: Any) -> None:
+        """A identidade vem só de from.id em chamada autenticada pelo segredo, e é conferida antes de qualquer handler."""
+        try:
+            u = _Update.model_validate(raw)
+        except ValidationError:
             return
-        if not self.c.db.run("INSERT OR IGNORE INTO tg_updates VALUES (?,?)", (uid, now_ms())):
-            return  # reentrega
-        sender, chat, text = msg.get("from") or {}, msg.get("chat") or {}, msg.get("text")
-        if chat.get("type") != "private" or sender.get("is_bot") or msg.get("forward_origin") or not isinstance(text, str):
-            return
-        tid = sender.get("id")
-        if not isinstance(tid, int) or chat.get("id") != tid:
+        m, tid = u.message, u.message.sender.id
+        age = now_ms() // 1000 - m.date
+        if not -60 <= age <= MAX_AGE_S or not self.c.db.run("INSERT OR IGNORE INTO tg_updates VALUES (?,?)", (u.update_id, now_ms())):
+            return  # antiga, do futuro ou repetida
+        if m.chat.type != "private" or m.chat.id != tid or m.sender.is_bot or m.forward_origin or m.sender_chat:
             return
         actor = self.actor(tid)
         if actor is None:
-            # Silêncio para desconhecidos: nem confirma que o bot existe.
             if self._denied.allow(str(tid)):
                 audit(self.c.db, None, "telegram", "telegram.denied", {"telegram_id": tid})
+                self.send(tid, "Acesso não autorizado.")
             return
         if not self._limit.allow(str(tid)):
             return
+        text = m.text
         try:
             reply = self.command(actor, text)
         except AppError as exc:
             reply = str(exc)
+            if isinstance(exc, Forbidden):
+                audit(self.c.db, actor, "telegram", "authz.denied", {"command": text.split()[0][:20]})
         except Exception:
             log.exception("erro em comando do telegram")
             reply = "O comando falhou. Nada foi alterado."

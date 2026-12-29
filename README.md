@@ -39,6 +39,6 @@ Os testes usam preços sintéticos e não acessam a rede.
 ## Documentação
 
 - [Arquitetura e esquema de dados](docs/arquitetura.md)
-- [Segurança, papéis e aprovações](docs/seguranca.md)
+- [Segurança: escopo, matriz, acesso e incidentes](docs/seguranca/README.md)
 - [Deploy na Railway, verificação e rollback](docs/deploy.md)
 - [Método de análise e limitações](docs/metodo-e-limites.md)

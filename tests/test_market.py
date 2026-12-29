@@ -84,12 +84,13 @@ def test_macro_and_bad_date(env):
         BancoCentral(Bad()).series(1, dt.date(2026, 12, 1))
 
 
-def test_pause_stops_ingestion_but_not_controls(env):
+def test_pause_blocks_changes_but_not_containment(env):
     c = env.client("dona")
     c.post("/api/pause", {"reason": "emergência"})
     env.app.rt.tick()
     assert env.source.calls == [] and c.act("run_backtest", {"instrument": SPOT})[0] == 409
-    assert c.act("set_param", {"name": "fee_bps", "value": 3})[1]["status"] == "pending"
+    assert c.act("set_param", {"name": "fee_bps", "value": 3})[0] == 409
+    assert c.act("resume")[1]["status"] == "pending" and c.get("/api/audit")[1]["chain_ok"]
 
 
 def test_step_failure_becomes_alert(env, monkeypatch):

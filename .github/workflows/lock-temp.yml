@@ -1,0 +1,20 @@
+name: lock-temp
+on: { pull_request: }
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with: { python-version: "3.13" }
+      - run: |
+          pip install -q pip-tools
+          rm -f requirements.txt
+          pip-compile -q --generate-hashes --allow-unsafe --strip-extras --no-header -o requirements.txt requirements.in
+          pip-compile -q --generate-hashes --allow-unsafe --strip-extras --no-header -o requirements-dev.txt requirements-dev.in
+          for f in requirements.txt requirements-dev.txt; do echo "BEGIN:$f"; gzip -9c $f | base64 -w 1000; echo "END:$f"; done
+          for i in python:3.13-slim ghcr.io/gitleaks/gitleaks:latest anchore/grype:latest; do echo "DIGEST $i $(docker buildx imagetools inspect $i --format '{{json .Manifest.Digest}}')"; done
+          docker run --rm anchore/grype:latest version | head -3; docker run --rm ghcr.io/gitleaks/gitleaks:latest version
