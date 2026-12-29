@@ -1,4 +1,4 @@
-"""python -m richbot serve | migrate [N] | backup | restore-check ARQUIVO | verify-audit | reset-mfa USUÁRIO"""
+"""python -m richbot serve | migrate [N] | backup | restore-check ARQUIVO | verify-audit | reset-mfa USUÁRIO | live-check"""
 
 from __future__ import annotations
 
@@ -30,6 +30,10 @@ def main(argv: list[str]) -> int:
         uvicorn.run(App(cfg).asgi, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8000")),
                     log_config=None, access_log=False, server_header=False, timeout_graceful_shutdown=15)
         return 0
+    if cmd == "live-check":
+        from .live_check import run
+
+        return run()
     if cmd == "restore-check":
         path = argv[1]
         if path.endswith(".enc"):

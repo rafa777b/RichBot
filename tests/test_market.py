@@ -216,3 +216,15 @@ def test_fii_and_context_api(env):
     assert c.post("/api/context", ev)[0] == 200
     assert c.post("/api/context", {**ev, "url": "javascript:alert(1)"})[0] == 400
     assert c.post("/api/context", {**ev, "published_at": now + 10**7})[0] == 400
+
+
+def test_live_check_reports_success_and_failure():
+    from richbot.live_check import run
+    lines = []
+    t = FakeTransport()
+    assert run(t, lines.append) == 1  # o FakeTransport não tem Fed, BCE nem CVM
+    text = "\n".join(lines)
+    assert "[OK]    Binance Spot" in text and "[OK]    Binance USDⓈ-M" in text and "[FALHA] CVM" in text and "hipotética" in text
+    t.fail = SourceError("acesso recusado pela fonte ou pela região (HTTP 451)", permanent=True)
+    lines.clear()
+    assert run(t, lines.append) == 1 and "[FALHA] Binance Spot: acesso recusado" in "\n".join(lines)
