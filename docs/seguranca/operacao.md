@@ -27,6 +27,16 @@ Gere no seu computador, cole direto no painel da Railway e sele a variável. Nun
 
 **GitHub:** o Claude GitHub App deve ter acesso só a este repositório. Quando não houver trabalho em andamento, suspenda-o em Settings, Applications.
 
+## Dependências
+
+Edite `requirements.in` ou `requirements-dev.in`; os `.txt` são gerados por `pip-compile` com hashes, e o CI recusa se não corresponderem:
+
+```bash
+pip-compile --generate-hashes --allow-unsafe --strip-extras --no-header -o requirements.txt requirements.in
+```
+
+Actions são fixadas por SHA e imagens por digest. O Dependabot propõe as atualizações, menos as das imagens do gitleaks e do grype, que são trocadas à mão.
+
 ## Incidentes
 
 Quem age: **owner** decide, troca segredos e restaura; **admin** pausa, encerra sessões e desativa usuários; **operator** pausa. Hoje o owner é também o responsável por comunicar as pessoas afetadas.

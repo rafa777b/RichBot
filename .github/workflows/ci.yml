@@ -21,7 +21,7 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: requirements*.txt
-      - run: pip install -r requirements-dev.txt
+      - run: pip install --require-hashes -r requirements-dev.txt
       - name: Lint
         run: ruff check .
       - name: Tipos
@@ -41,14 +41,21 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
-      - run: pip install -r requirements-dev.txt
+      - run: pip install --require-hashes -r requirements-dev.txt
       - name: Análise estática
         run: bandit -q -c pyproject.toml -r richbot entrypoint.py
       - name: Dependências vulneráveis
-        run: pip-audit -r requirements.txt
+        run: pip-audit --require-hashes -r requirements.txt
+      - name: Lockfile corresponde ao que foi pedido
+        run: |
+          for n in requirements requirements-dev; do
+            cp $n.txt /tmp/$n.txt
+            pip-compile -q --generate-hashes --allow-unsafe --strip-extras --no-header -o $n.txt $n.in
+            diff /tmp/$n.txt $n.txt
+          done
       - name: Segredos no histórico
         run: |
-          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:latest git /repo --redact --no-banner
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git /repo --redact --no-banner
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -57,6 +64,12 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build -t richbot .
+      - name: Vulnerabilidades críticas com correção disponível na imagem
+        run: |
+          docker save richbot -o /tmp/image.tar
+          docker run --rm -v /tmp/image.tar:/image.tar:ro \
+            anchore/grype@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 \
+            docker-archive:/image.tar --only-fixed --fail-on critical
       - name: Sobe e responde ao healthcheck com volume de root
         run: |
           docker volume create richdata
